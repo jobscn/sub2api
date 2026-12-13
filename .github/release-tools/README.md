@@ -33,10 +33,10 @@ bash -n .github/release-tools/release-images.sh
 
 ## Stable fork patch tags
 
-`jobscn/sub2api` uses tags such as `v0.2.29-jobscn.1`. The base identifies the
-upstream version and the positive integer is the fork patch number. The
-application compares the base first, then orders `0.2.29 < 0.2.29-jobscn.1 <
-0.2.29-jobscn.2 < 0.2.30`. This is a fork-specific rule, not SemVer prerelease
+`jobscn/sub2api` uses tags such as `v0.2.29-a`. The base identifies the
+upstream version and the single lowercase letter (a–z) is the fork patch revision. The
+application compares the base first, then orders `0.2.29 < 0.2.29-a <
+0.2.29-b < 0.2.30`. This is a fork-specific rule, not SemVer prerelease
 ordering. The publication workflow explicitly marks these tags as stable/latest
-only in `jobscn/sub2api`; ordinary prereleases retain the existing policy. The
+only in `jobscn/sub2api`; ordinary prereleases such as `-alpha`, `-beta` and `-rc.1` retain the existing policy. The
 Docker image uses the same version without `v`.

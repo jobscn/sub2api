@@ -151,21 +151,24 @@ func TestCheckUpdateDistinguishesImageOnlyReleaseFromBinary(t *testing.T) {
 	require.True(t, info.BinaryAvailable)
 }
 
-func TestCompareVersionsJobscnPatchOrdering(t *testing.T) {
+func TestCompareVersionsShortForkPatchOrdering(t *testing.T) {
 	for _, tc := range []struct {
 		current, latest string
 		want            int
 	}{
-		{"v0.2.29", "0.2.29-jobscn.1", -1},
-		{"0.2.29-jobscn.1", "0.2.29", 1},
-		{"0.2.29-jobscn.1", "0.2.29-jobscn.2", -1},
-		{"0.2.29-jobscn.9", "0.2.29-jobscn.10", -1},
-		{"v0.2.29-jobscn.1", "0.2.29-jobscn.1", 0},
-		{"0.2.29-jobscn.999", "0.2.30", -1},
+		{"v0.2.29", "0.2.29-a", -1},
+		{"0.2.29-a", "0.2.29", 1},
+		{"0.2.29-a", "0.2.29-b", -1},
+		{"0.2.29-i", "0.2.29-j", -1},
+		{"v0.2.29-a", "0.2.29-a", 0},
+		{"0.2.29-z", "0.2.30", -1},
 		{"0.2.29-rc.1", "0.2.29", 0},
-		{"0.2.29-jobscn.01", "0.2.29", 0},
-		{"0.2.29-jobscn.2-rc.1", "0.2.29", 0},
-		{"0.2.29-jobscn.+2", "0.2.29", 0},
+		{"0.2.29-alpha", "0.2.29", 0},
+		{"0.2.29-alpha", "0.2.29-a", -1},
+		{"0.2.29-beta", "0.2.29", 0},
+		{"0.2.29-aa", "0.2.29", 0},
+		{"0.2.29-b-rc.1", "0.2.29", 0},
+		{"0.2.29-A", "0.2.29", 0},
 	} {
 		t.Run(tc.current+" to "+tc.latest, func(t *testing.T) {
 			require.Equal(t, tc.want, compareVersions(tc.current, tc.latest))
@@ -173,30 +176,30 @@ func TestCompareVersionsJobscnPatchOrdering(t *testing.T) {
 	}
 }
 
-func TestJobscnPatchUpdateAndRollbackVersions(t *testing.T) {
+func TestShortForkPatchUpdateAndRollbackVersions(t *testing.T) {
 	ctx := context.Background()
 	client := &updateServiceGitHubClientStub{
-		release: &GitHubRelease{TagName: "v0.2.29-jobscn.10"},
+		release: &GitHubRelease{TagName: "v0.2.29-j"},
 		recentReleases: []*GitHubRelease{
 			{TagName: "v0.2.29"},
-			{TagName: "v0.2.29-jobscn.10"},
-			{TagName: "v0.2.29-jobscn.1"},
-			{TagName: "v0.2.29-jobscn.2"},
+			{TagName: "v0.2.29-j"},
+			{TagName: "v0.2.29-a"},
+			{TagName: "v0.2.29-b"},
 			{TagName: "v0.2.30"},
-			{TagName: "v0.2.29-jobscn.3", Prerelease: true},
-			{TagName: "v0.2.28-jobscn.99"},
+			{TagName: "v0.2.29-c", Prerelease: true},
+			{TagName: "v0.2.28-z"},
 		},
 	}
-	svc := NewUpdateService(&updateServiceCacheStub{}, client, "0.2.29-jobscn.9", "release")
+	svc := NewUpdateService(&updateServiceCacheStub{}, client, "0.2.29-i", "release")
 	info, err := svc.CheckUpdate(ctx, true)
 	require.NoError(t, err)
 	require.True(t, info.HasUpdate)
-	require.Equal(t, "0.2.29-jobscn.10", info.LatestVersion)
+	require.Equal(t, "0.2.29-j", info.LatestVersion)
 
 	versions, err := svc.ListRollbackVersions(ctx)
 	require.NoError(t, err)
 	require.Len(t, versions, 3)
-	require.Equal(t, "0.2.29-jobscn.2", versions[0].Version)
-	require.Equal(t, "0.2.29-jobscn.1", versions[1].Version)
+	require.Equal(t, "0.2.29-b", versions[0].Version)
+	require.Equal(t, "0.2.29-a", versions[1].Version)
 	require.Equal(t, "0.2.29", versions[2].Version)
 }

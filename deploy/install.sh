@@ -603,11 +603,23 @@ validate_version() {
     echo "$version"
 }
 
+# Detect the full token before checking the suffix so "-alpha" is never
+# mistaken for the stable fork patch "-a".
+parse_installed_version() {
+    local version
+    version=$(grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+[-+0-9A-Za-z.]*' | head -1) || return 1
+    [ -n "$version" ] || return 1
+    if [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-[a-z]$ ]]; then
+        printf '%s\n' "$version"
+    else
+        printf '%s\n' "${version%%[-+]*}"
+    fi
+}
+
 # Get current installed version
 get_current_version() {
     if [ -f "$INSTALL_DIR/sub2api" ]; then
-        # Use grep -E for better compatibility (works on macOS and Linux)
-        "$INSTALL_DIR/sub2api" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+(-jobscn\.[1-9][0-9]*)?' | head -1 || echo "unknown"
+        "$INSTALL_DIR/sub2api" --version 2>/dev/null | parse_installed_version || echo "unknown"
     else
         echo "not_installed"
     fi

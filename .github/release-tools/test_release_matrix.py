@@ -86,15 +86,18 @@ class ReleaseMatrixTest(unittest.TestCase):
                 else:
                     self.assertEqual(data['checksum']['extra_files'], data['release']['extra_files'])
 
-    def test_jobscn_patch_is_stable_and_latest_only_in_own_repository(self):
+    def test_short_fork_patch_is_stable_and_latest_only_in_own_repository(self):
         for simple in (False, True):
             for repo, version, want_stable in [
-                ('jobscn/sub2api', '0.2.29-jobscn.1', True),
-                ('jobscn/sub2api', '0.2.29-jobscn.10', True),
-                ('jobscn/sub2api', '0.2.29-jobscn.01', False),
-                ('jobscn/sub2api', '0.2.29-jobscn.1-rc.1', False),
+                ('jobscn/sub2api', '0.2.29-a', True),
+                ('jobscn/sub2api', '0.2.29-z', True),
+                ('jobscn/sub2api', '0.2.29-aa', False),
+                ('jobscn/sub2api', '0.2.29-a-rc.1', False),
                 ('jobscn/sub2api', '0.2.29-rc.1', False),
-                ('Wei-Shaw/sub2api', '0.2.29-jobscn.1', False),
+                ('jobscn/sub2api', '0.2.29-alpha', False),
+                ('jobscn/sub2api', '0.2.29-beta', False),
+                ('jobscn/sub2api', '0.2.29-A', False),
+                ('Wei-Shaw/sub2api', '0.2.29-a', False),
             ]:
                 with self.subTest(simple=simple, repo=repo, version=version):
                     with patch.dict(os.environ, {'GITHUB_REPOSITORY': repo, 'RELEASE_VERSION': version}):
@@ -103,8 +106,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertEqual(data['prerelease'], 'false' if want_stable else 'auto')
                     self.assertEqual(data.get('make_latest'), 'true' if want_stable else None)
 
-    def test_jobscn_patch_release_plan_keeps_full_tag_and_archive_version(self):
-        version = '0.2.29-jobscn.1'
+    def test_short_fork_patch_release_plan_keeps_full_tag_and_archive_version(self):
+        version = '0.2.29-a'
         release.VERSION_FILE.write_text(version + '\n')
         args = argparse.Namespace(ref='v' + version, dry_run=False, simple=True, allow_version_mismatch=False)
         with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
@@ -113,6 +116,17 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(output['tag'], 'v' + version)
         self.assertEqual(output['version'], version)
         self.assertEqual(release.archive_name(version, {'goos': 'linux', 'goarch': 'amd64'}), f'sub2api_{version}_linux_amd64.tar.gz')
+
+    def test_native_installed_version_does_not_confuse_alpha_with_short_patch(self):
+        script = (ROOT / 'deploy/install.sh').read_text()
+        parse = script.split('parse_installed_version() {', 1)[1].split('\n}', 1)[0]
+        shell = 'parse_installed_version() {' + parse + '\n}\nparse_installed_version'
+        for suffix, expected in [('a', '0.2.29-a'), ('z', '0.2.29-z'), ('alpha', '0.2.29'),
+                                 ('beta', '0.2.29'), ('b-rc.1', '0.2.29'), ('A', '0.2.29')]:
+            with self.subTest(suffix=suffix):
+                version = subprocess.run(['bash', '-c', shell], input=f'Sub2API 0.2.29-{suffix} (commit: 0123)\n',
+                                         capture_output=True, text=True, check=True).stdout.strip()
+                self.assertEqual(version, expected)
 
     def test_collect_and_verify_hash_and_source_binding(self):
         args = self.fixture_artifacts()

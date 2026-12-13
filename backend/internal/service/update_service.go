@@ -679,18 +679,18 @@ func (s *UpdateService) saveToCache(ctx context.Context, repo string, info *Upda
 	_ = s.cache.SetUpdateInfo(ctx, repo, string(data), time.Duration(updateCacheTTL)*time.Second)
 }
 
-// A jobscn patch is intentionally ordered after its upstream base, unlike a
+// A single-letter fork patch is intentionally ordered after its upstream base, unlike a
 // SemVer prerelease. Other suffixes retain the old base-only comparison.
-var jobscnPatchVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-jobscn\.([1-9][0-9]*)$`)
+var forkPatchVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-([a-z])$`)
 
-func jobscnPatchNumber(version string) string {
-	if match := jobscnPatchVersion.FindStringSubmatch(version); match != nil {
+func forkPatchLetter(version string) string {
+	if match := forkPatchVersion.FindStringSubmatch(version); match != nil {
 		return match[4]
 	}
 	return ""
 }
 
-// compareVersions compares the upstream base before the fork patch number.
+// compareVersions compares the upstream base before the fork patch letter.
 func compareVersions(current, latest string) int {
 	currentParts := parseVersion(current)
 	latestParts := parseVersion(latest)
@@ -703,13 +703,7 @@ func compareVersions(current, latest string) int {
 			return 1
 		}
 	}
-	currentPatch, latestPatch := jobscnPatchNumber(current), jobscnPatchNumber(latest)
-	if len(currentPatch) < len(latestPatch) {
-		return -1
-	}
-	if len(currentPatch) > len(latestPatch) {
-		return 1
-	}
+	currentPatch, latestPatch := forkPatchLetter(current), forkPatchLetter(latest)
 	return strings.Compare(currentPatch, latestPatch)
 }
 
