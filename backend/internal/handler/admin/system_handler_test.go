@@ -18,6 +18,8 @@ import (
 )
 
 type systemHandlerUpdateServiceStub struct {
+	repository            string
+	repositorySetErr      error
 	performErr            error
 	updateInfo            *service.UpdateInfo
 	checkErr              error
@@ -34,6 +36,18 @@ type systemHandlerUpdateServiceStub struct {
 	rollbackVersions      []service.RollbackVersion
 	rollbackVersionsErr   error
 	rollbackVersionsCall  int
+}
+
+func (s *systemHandlerUpdateServiceStub) GetUpdateRepository(context.Context) (string, error) {
+	return s.repository, nil
+}
+
+func (s *systemHandlerUpdateServiceStub) SetUpdateRepository(_ context.Context, repository string) error {
+	if s.repositorySetErr != nil {
+		return s.repositorySetErr
+	}
+	s.repository = repository
+	return nil
 }
 
 func (s *systemHandlerUpdateServiceStub) CheckUpdate(_ context.Context, force bool) (*service.UpdateInfo, error) {
@@ -321,4 +335,32 @@ func TestSystemHandlerGetRollbackVersionsError(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestSystemHandlerUpdateRepositoryRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &systemHandlerUpdateServiceStub{repository: service.DefaultUpdateRepository}
+	handler := NewSystemHandler(stub, nil)
+	router := gin.New()
+	router.GET("/update-repository", handler.GetUpdateRepository)
+	router.PUT("/update-repository", handler.SetUpdateRepository)
+
+	req := httptest.NewRequest(http.MethodGet, "/update-repository", nil)
+	initial := httptest.NewRecorder()
+	router.ServeHTTP(initial, req)
+	require.Equal(t, http.StatusOK, initial.Code)
+	require.Contains(t, initial.Body.String(), service.DefaultUpdateRepository)
+
+	req = httptest.NewRequest(http.MethodPut, "/update-repository", strings.NewReader(`{"repository":"Wei-Shaw/sub2api"}`))
+	updated := httptest.NewRecorder()
+	router.ServeHTTP(updated, req)
+	require.Equal(t, http.StatusOK, updated.Code)
+	require.Equal(t, service.OfficialUpdateRepository, stub.repository)
+
+	stub.repositorySetErr = service.ErrInvalidUpdateRepository
+	req = httptest.NewRequest(http.MethodPut, "/update-repository", strings.NewReader(`{"repository":"other/sub2api"}`))
+	rejected := httptest.NewRecorder()
+	router.ServeHTTP(rejected, req)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	require.Equal(t, service.OfficialUpdateRepository, stub.repository)
 }

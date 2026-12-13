@@ -12,18 +12,21 @@ import (
 )
 
 type updateServiceCacheStub struct {
-	data string
+	data map[string]string
 }
 
-func (s *updateServiceCacheStub) GetUpdateInfo(context.Context) (string, error) {
-	if s.data == "" {
+func (s *updateServiceCacheStub) GetUpdateInfo(_ context.Context, repo string) (string, error) {
+	if s.data[repo] == "" {
 		return "", errors.New("cache miss")
 	}
-	return s.data, nil
+	return s.data[repo], nil
 }
 
-func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, data string, _ time.Duration) error {
-	s.data = data
+func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, repo, data string, _ time.Duration) error {
+	if s.data == nil {
+		s.data = make(map[string]string)
+	}
+	s.data[repo] = data
 	return nil
 }
 

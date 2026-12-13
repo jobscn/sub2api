@@ -44,6 +44,8 @@ func systemUpdateContext(ctx context.Context) (context.Context, context.CancelFu
 }
 
 type systemUpdateService interface {
+	GetUpdateRepository(ctx context.Context) (string, error)
+	SetUpdateRepository(ctx context.Context, repository string) error
 	CheckUpdate(ctx context.Context, force bool) (*service.UpdateInfo, error)
 	PerformUpdate(ctx context.Context) error
 	Rollback() error
@@ -62,10 +64,35 @@ func NewSystemHandler(updateSvc systemUpdateService, lockSvc *service.SystemOper
 // GetVersion returns the current version
 // GET /api/v1/admin/system/version
 func (h *SystemHandler) GetVersion(c *gin.Context) {
-	info, _ := h.updateSvc.CheckUpdate(c.Request.Context(), false)
+	info, err := h.updateSvc.CheckUpdate(c.Request.Context(), false)
+	if response.ErrorFrom(c, err) {
+		return
+	}
 	response.Success(c, gin.H{
 		"version": info.CurrentVersion,
 	})
+}
+
+func (h *SystemHandler) GetUpdateRepository(c *gin.Context) {
+	repo, err := h.updateSvc.GetUpdateRepository(c.Request.Context())
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, gin.H{"repository": repo})
+}
+
+func (h *SystemHandler) SetUpdateRepository(c *gin.Context) {
+	var req struct {
+		Repository string `json:"repository" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "repository is required")
+		return
+	}
+	if response.ErrorFrom(c, h.updateSvc.SetUpdateRepository(c.Request.Context(), req.Repository)) {
+		return
+	}
+	response.Success(c, gin.H{"repository": req.Repository})
 }
 
 // CheckUpdates checks for available updates

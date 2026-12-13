@@ -11,7 +11,14 @@ export interface ReleaseInfo {
   html_url: string
 }
 
+export const DEFAULT_UPDATE_REPOSITORY = 'jobscn/sub2api'
+export const OFFICIAL_UPDATE_REPOSITORY = 'Wei-Shaw/sub2api'
+export type UpdateRepository = typeof DEFAULT_UPDATE_REPOSITORY | typeof OFFICIAL_UPDATE_REPOSITORY
+
 export interface VersionInfo {
+  repository?: UpdateRepository
+  containerized?: boolean
+  binary_available?: boolean
   current_version: string
   latest_version: string
   has_update: boolean
@@ -37,6 +44,16 @@ export async function checkUpdates(force = false): Promise<VersionInfo> {
   const { data } = await apiClient.get<VersionInfo>('/admin/system/check-updates', {
     params: force ? { force: 'true' } : undefined
   })
+  return data
+}
+
+export async function getUpdateRepository(): Promise<{ repository: UpdateRepository }> {
+  const { data } = await apiClient.get<{ repository: UpdateRepository }>('/admin/system/update-repository')
+  return data
+}
+
+export async function setUpdateRepository(repository: UpdateRepository): Promise<{ repository: UpdateRepository }> {
+  const { data } = await apiClient.put<{ repository: UpdateRepository }>('/admin/system/update-repository', { repository })
   return data
 }
 

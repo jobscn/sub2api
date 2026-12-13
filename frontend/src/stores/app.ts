@@ -10,6 +10,7 @@ import { i18n } from '@/i18n'
 import {
   checkUpdates as checkUpdatesAPI,
   type VersionInfo,
+  type UpdateRepository,
   type ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
@@ -43,6 +44,11 @@ export const useAppStore = defineStore('app', () => {
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
   const releaseInfo = ref<ReleaseInfo | null>(null)
+  const updateRepository = ref<UpdateRepository | null>(null)
+  const containerized = ref(false)
+  const binaryAvailable = ref(true)
+  const versionWarning = ref('')
+  let versionRequestID = 0
 
   // Auto-incrementing ID for toasts
   let toastIdCounter = 0
@@ -244,6 +250,10 @@ export const useAppStore = defineStore('app', () => {
     // Return cached data if available and not forcing refresh
     if (versionLoaded.value && !force) {
       return {
+        repository: updateRepository.value || undefined,
+        containerized: containerized.value,
+        binary_available: binaryAvailable.value,
+        warning: versionWarning.value || undefined,
         current_version: currentVersion.value,
         latest_version: latestVersion.value,
         has_update: hasUpdate.value,
@@ -258,9 +268,15 @@ export const useAppStore = defineStore('app', () => {
       return null
     }
 
+    const requestID = ++versionRequestID
     versionLoading.value = true
     try {
       const data = await checkUpdatesAPI(force)
+      if (requestID !== versionRequestID) return null
+      updateRepository.value = data.repository || null
+      containerized.value = Boolean(data.containerized)
+      binaryAvailable.value = data.binary_available ?? true
+      versionWarning.value = data.warning || ''
       currentVersion.value = data.current_version
       latestVersion.value = data.latest_version
       hasUpdate.value = data.has_update
@@ -269,19 +285,26 @@ export const useAppStore = defineStore('app', () => {
       versionLoaded.value = true
       return data
     } catch (error) {
-      console.error('Failed to fetch version:', error)
+      if (requestID === versionRequestID) {
+        versionWarning.value = error instanceof Error ? error.message : i18n.global.t('common.unknownError')
+      }
       return null
     } finally {
-      versionLoading.value = false
+      if (requestID === versionRequestID) versionLoading.value = false
     }
   }
 
   /**
    * Clear version cache (e.g., after update)
    */
-  function clearVersionCache(): void {
+  function clearVersionCache(nextRepository?: UpdateRepository): void {
+    if (nextRepository) updateRepository.value = nextRepository
+    versionRequestID++
     versionLoaded.value = false
+    versionLoading.value = false
     hasUpdate.value = false
+    releaseInfo.value = null
+    versionWarning.value = ''
   }
 
   // ==================== Public Settings Management ====================
@@ -463,6 +486,10 @@ export const useAppStore = defineStore('app', () => {
     hasUpdate,
     buildType,
     releaseInfo,
+    updateRepository,
+    containerized,
+    binaryAvailable,
+    versionWarning,
 
     // Computed
     hasActiveToasts,

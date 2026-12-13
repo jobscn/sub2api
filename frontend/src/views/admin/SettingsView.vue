@@ -6350,6 +6350,7 @@
 
         <!-- Tab: General -->
         <div v-show="activeTab === 'general'" class="space-y-6">
+          <ReleaseSourceSettings v-if="activeTab === 'general'" />
           <!-- Site Settings -->
           <div class="card">
             <div
@@ -9013,6 +9014,7 @@ import {
   isStepUpBlocked,
   stepUpBlockReason,
 } from "@/composables/useStepUp";
+import ReleaseSourceSettings from "@/components/admin/settings/ReleaseSourceSettings.vue";
 import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
