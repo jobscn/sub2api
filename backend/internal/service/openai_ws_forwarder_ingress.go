@@ -351,7 +351,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
-		accountIdentitySourceRaw := append([]byte(nil), normalized...)
+		// Identity and policy rewrites return new slices. Keep the immutable
+		// pre-rewrite view for failover instead of copying every image.
+		accountIdentitySourceRaw := normalized
 		accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
 		if scopeErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
@@ -750,7 +752,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				turnItems, turnItemsExists, turnItemsParsed = items, exists, true
 				cacheTurn = history.reserve(ResponsesWSBridgeReplayItemsBytes(items))
 				if cacheTurn {
-					items = CloneResponsesWSBridgeReplayItems(items)
+					items = retainWSBridgeItems(items, currentBridgePayload.payloadRaw)
 					turnReplayInput, turnReplayInputExists = buildOpenAIWSReplayInputSequenceFromItems(
 						bridgeReplayInput, bridgeReplayInputExists, items, exists, needsBridgeReplay,
 					)
