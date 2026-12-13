@@ -18,6 +18,7 @@ FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
 VERSION_FILE = Path('backend/cmd/server/VERSION')
 VERSION_RE = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?')
+JOBS_CN_PATCH_RE = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-jobscn\.[1-9][0-9]*')
 
 
 def config(simple=False):
@@ -104,6 +105,12 @@ def generate_config(args):
         data['before'] = {'hooks': []}
         data['builds'] = [{'id': 'sub2api', 'skip': True}]
         data['archives'] = []
+        # This fork treats -jobscn.N as a stable patch on an upstream version,
+        # not as a SemVer prerelease; let releases/latest see it.
+        if (os.environ.get('GITHUB_REPOSITORY', '').lower() == 'jobscn/sub2api'
+                and JOBS_CN_PATCH_RE.fullmatch(os.environ.get('RELEASE_VERSION', ''))):
+            data['release']['prerelease'] = 'false'
+            data['release']['make_latest'] = 'true'
         extra = [{'glob': 'release-input/sub2api_*.tar.gz'}, {'glob': 'release-input/sub2api_*.zip'}]
         if args.simple:
             data['checksum'] = {'disable': True}

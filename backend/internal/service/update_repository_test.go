@@ -150,3 +150,53 @@ func TestCheckUpdateDistinguishesImageOnlyReleaseFromBinary(t *testing.T) {
 	require.True(t, info.Cached)
 	require.True(t, info.BinaryAvailable)
 }
+
+func TestCompareVersionsJobscnPatchOrdering(t *testing.T) {
+	for _, tc := range []struct {
+		current, latest string
+		want            int
+	}{
+		{"v0.2.29", "0.2.29-jobscn.1", -1},
+		{"0.2.29-jobscn.1", "0.2.29", 1},
+		{"0.2.29-jobscn.1", "0.2.29-jobscn.2", -1},
+		{"0.2.29-jobscn.9", "0.2.29-jobscn.10", -1},
+		{"v0.2.29-jobscn.1", "0.2.29-jobscn.1", 0},
+		{"0.2.29-jobscn.999", "0.2.30", -1},
+		{"0.2.29-rc.1", "0.2.29", 0},
+		{"0.2.29-jobscn.01", "0.2.29", 0},
+		{"0.2.29-jobscn.2-rc.1", "0.2.29", 0},
+		{"0.2.29-jobscn.+2", "0.2.29", 0},
+	} {
+		t.Run(tc.current+" to "+tc.latest, func(t *testing.T) {
+			require.Equal(t, tc.want, compareVersions(tc.current, tc.latest))
+		})
+	}
+}
+
+func TestJobscnPatchUpdateAndRollbackVersions(t *testing.T) {
+	ctx := context.Background()
+	client := &updateServiceGitHubClientStub{
+		release: &GitHubRelease{TagName: "v0.2.29-jobscn.10"},
+		recentReleases: []*GitHubRelease{
+			{TagName: "v0.2.29"},
+			{TagName: "v0.2.29-jobscn.10"},
+			{TagName: "v0.2.29-jobscn.1"},
+			{TagName: "v0.2.29-jobscn.2"},
+			{TagName: "v0.2.30"},
+			{TagName: "v0.2.29-jobscn.3", Prerelease: true},
+			{TagName: "v0.2.28-jobscn.99"},
+		},
+	}
+	svc := NewUpdateService(&updateServiceCacheStub{}, client, "0.2.29-jobscn.9", "release")
+	info, err := svc.CheckUpdate(ctx, true)
+	require.NoError(t, err)
+	require.True(t, info.HasUpdate)
+	require.Equal(t, "0.2.29-jobscn.10", info.LatestVersion)
+
+	versions, err := svc.ListRollbackVersions(ctx)
+	require.NoError(t, err)
+	require.Len(t, versions, 3)
+	require.Equal(t, "0.2.29-jobscn.2", versions[0].Version)
+	require.Equal(t, "0.2.29-jobscn.1", versions[1].Version)
+	require.Equal(t, "0.2.29", versions[2].Version)
+}

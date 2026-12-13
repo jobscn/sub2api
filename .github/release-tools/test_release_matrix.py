@@ -86,6 +86,34 @@ class ReleaseMatrixTest(unittest.TestCase):
                 else:
                     self.assertEqual(data['checksum']['extra_files'], data['release']['extra_files'])
 
+    def test_jobscn_patch_is_stable_and_latest_only_in_own_repository(self):
+        for simple in (False, True):
+            for repo, version, want_stable in [
+                ('jobscn/sub2api', '0.2.29-jobscn.1', True),
+                ('jobscn/sub2api', '0.2.29-jobscn.10', True),
+                ('jobscn/sub2api', '0.2.29-jobscn.01', False),
+                ('jobscn/sub2api', '0.2.29-jobscn.1-rc.1', False),
+                ('jobscn/sub2api', '0.2.29-rc.1', False),
+                ('Wei-Shaw/sub2api', '0.2.29-jobscn.1', False),
+            ]:
+                with self.subTest(simple=simple, repo=repo, version=version):
+                    with patch.dict(os.environ, {'GITHUB_REPOSITORY': repo, 'RELEASE_VERSION': version}):
+                        release.generate_config(argparse.Namespace(mode='publish', simple=simple, output='publisher.yaml'))
+                    data = yaml.safe_load(Path('publisher.yaml').read_text())['release']
+                    self.assertEqual(data['prerelease'], 'false' if want_stable else 'auto')
+                    self.assertEqual(data.get('make_latest'), 'true' if want_stable else None)
+
+    def test_jobscn_patch_release_plan_keeps_full_tag_and_archive_version(self):
+        version = '0.2.29-jobscn.1'
+        release.VERSION_FILE.write_text(version + '\n')
+        args = argparse.Namespace(ref='v' + version, dry_run=False, simple=True, allow_version_mismatch=False)
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            release.plan(args)
+        output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+        self.assertEqual(output['tag'], 'v' + version)
+        self.assertEqual(output['version'], version)
+        self.assertEqual(release.archive_name(version, {'goos': 'linux', 'goarch': 'amd64'}), f'sub2api_{version}_linux_amd64.tar.gz')
+
     def test_collect_and_verify_hash_and_source_binding(self):
         args = self.fixture_artifacts()
         release.verify(args)

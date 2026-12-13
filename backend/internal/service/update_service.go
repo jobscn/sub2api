@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -678,7 +679,18 @@ func (s *UpdateService) saveToCache(ctx context.Context, repo string, info *Upda
 	_ = s.cache.SetUpdateInfo(ctx, repo, string(data), time.Duration(updateCacheTTL)*time.Second)
 }
 
-// compareVersions compares two semantic versions
+// A jobscn patch is intentionally ordered after its upstream base, unlike a
+// SemVer prerelease. Other suffixes retain the old base-only comparison.
+var jobscnPatchVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-jobscn\.([1-9][0-9]*)$`)
+
+func jobscnPatchNumber(version string) string {
+	if match := jobscnPatchVersion.FindStringSubmatch(version); match != nil {
+		return match[4]
+	}
+	return ""
+}
+
+// compareVersions compares the upstream base before the fork patch number.
 func compareVersions(current, latest string) int {
 	currentParts := parseVersion(current)
 	latestParts := parseVersion(latest)
@@ -691,7 +703,14 @@ func compareVersions(current, latest string) int {
 			return 1
 		}
 	}
-	return 0
+	currentPatch, latestPatch := jobscnPatchNumber(current), jobscnPatchNumber(latest)
+	if len(currentPatch) < len(latestPatch) {
+		return -1
+	}
+	if len(currentPatch) > len(latestPatch) {
+		return 1
+	}
+	return strings.Compare(currentPatch, latestPatch)
 }
 
 func parseVersion(v string) [3]int {
