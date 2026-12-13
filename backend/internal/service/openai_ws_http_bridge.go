@@ -61,12 +61,11 @@ func decodeOpenAIWSHTTPBridgeLoweredTools(raw json.RawMessage) []any {
 }
 
 func openAIWSHTTPBridgeRawField(body []byte, name string) (json.RawMessage, bool) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	start, end, ok := openAIWSFieldRange(body, name)
+	if !ok {
 		return nil, false
 	}
-	raw, present := fields[name]
-	return append(json.RawMessage(nil), raw...), present
+	return append(json.RawMessage(nil), body[start:end]...), true
 }
 
 func openAIWSHTTPBridgeToolUpstreamName(account *Account) string {
@@ -239,6 +238,18 @@ func skipOpenAIWSJSONValue(payload []byte, i int) int {
 }
 
 func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, error) {
+	if compact, images := splitWSImages(payload); images != nil {
+		encoded, err := encodeWSBridgeBody(account, compact)
+		if err == nil {
+			if restored, ok := images.restore(encoded); ok {
+				return restored, nil
+			}
+		}
+	}
+	return encodeWSBridgeBody(account, payload)
+}
+
+func encodeWSBridgeBody(account *Account, payload []byte) ([]byte, error) {
 	var body map[string]any
 	if err := decodeOpenAIJSONUseNumber(payload, &body); err != nil {
 		return nil, err
@@ -503,9 +514,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		stageCodexFingerprintIDs(c, fpIDs)
 	}
-	grokIntentSourceBody := append([]byte(nil), body...)
-	_, grokExplicitToolsField := openAIWSHTTPBridgeRawField(grokIntentSourceBody, "tools")
-	grokExplicitToolIntent := account.Platform == PlatformGrok && hasGrokResponsesToolIntent(grokIntentSourceBody)
+	var grokIntentSourceBody []byte
+	var grokExplicitToolsField, grokExplicitToolIntent bool
+	if account.Platform == PlatformGrok {
+		grokIntentSourceBody = slices.Clone(body)
+		_, _, grokExplicitToolsField = openAIWSFieldRange(body, "tools")
+		grokExplicitToolIntent = hasGrokResponsesToolIntent(grokIntentSourceBody)
+	}
 	var clientToolMapping apicompat.ResponsesClientToolMapping
 	functionToolUpstream := (account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey) || account.Platform == PlatformGrok
 	if functionToolUpstream {
@@ -517,7 +532,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		inheritedState, _ := openAIWSHTTPBridgeToolStateFromContext(c)
 		inheritedLoweredTools := decodeOpenAIWSHTTPBridgeLoweredTools(inheritedState.LoweredTools)
-		body, clientToolMapping, err = adaptResponsesClientToolsForFunctionUpstreamWithMapping(
+		body, clientToolMapping, err = adaptWSBridgeTools(
 			body,
 			openAIWSHTTPBridgeToolUpstreamName(account),
 			inheritedState.ClientMapping,

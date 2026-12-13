@@ -563,7 +563,7 @@ func normalizeOpenAIWSPayloadWithoutInputAndPreviousResponseID(payload []byte) (
 		return nil, errors.New("payload is empty")
 	}
 	var decoded map[string]any
-	if err := decodeOpenAIJSONUseNumber(payload, &decoded); err != nil {
+	if err := decodeOpenAIJSONUseNumber(openAIWSStrictComparisonBody(payload), &decoded); err != nil {
 		return nil, err
 	}
 	delete(decoded, "input")
