@@ -46,6 +46,7 @@ export const useAppStore = defineStore('app', () => {
   const releaseInfo = ref<ReleaseInfo | null>(null)
   const updateRepository = ref<UpdateRepository | null>(null)
   const containerized = ref(false)
+  const inPlaceAvailable = ref(true)
   const binaryAvailable = ref(true)
   const versionWarning = ref('')
   let versionRequestID = 0
@@ -252,6 +253,7 @@ export const useAppStore = defineStore('app', () => {
       return {
         repository: updateRepository.value || undefined,
         containerized: containerized.value,
+        in_place_available: inPlaceAvailable.value,
         binary_available: binaryAvailable.value,
         warning: versionWarning.value || undefined,
         current_version: currentVersion.value,
@@ -275,6 +277,7 @@ export const useAppStore = defineStore('app', () => {
       if (requestID !== versionRequestID) return null
       updateRepository.value = data.repository || null
       containerized.value = Boolean(data.containerized)
+      inPlaceAvailable.value = data.in_place_available ?? !containerized.value
       binaryAvailable.value = data.binary_available ?? true
       versionWarning.value = data.warning || ''
       currentVersion.value = data.current_version
@@ -488,6 +491,7 @@ export const useAppStore = defineStore('app', () => {
     releaseInfo,
     updateRepository,
     containerized,
+    inPlaceAvailable,
     binaryAvailable,
     versionWarning,
 

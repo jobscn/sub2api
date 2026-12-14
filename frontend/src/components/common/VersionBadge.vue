@@ -585,7 +585,7 @@
                             </p>
 
                             <button
-                              v-if="!containerized"
+                              v-if="canUseBinaryUpdater"
                               @click="handleRollback"
                               :disabled="rollingBack"
                               class="flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
@@ -734,7 +734,8 @@ const activeManualCommand = computed(() =>
 
 // Only show update check for release builds (binary/docker deployment)
 const isReleaseBuild = computed(() => buildType.value === 'release')
-const canUpdateInPlace = computed(() => isReleaseBuild.value && !containerized.value && appStore.binaryAvailable)
+const canUseBinaryUpdater = computed(() => isReleaseBuild.value && appStore.inPlaceAvailable)
+const canUpdateInPlace = computed(() => canUseBinaryUpdater.value && appStore.binaryAvailable)
 
 const versionStatusLabel = computed(() => {
   if (hasUpdate.value) return t('version.latestVersion') + ': v' + latestVersion.value
@@ -743,7 +744,7 @@ const versionStatusLabel = computed(() => {
 })
 
 const manualUpdateHint = computed(() => {
-  if (containerized.value) {
+  if (containerized.value && !canUseBinaryUpdater.value) {
     return text('Docker 部署：请按发布说明获取并更新镜像：', 'For Docker deployments, see the release notes to obtain and update the image:') + ' ' + dockerImage.value + ':' + latestVersion.value
   }
   if (isReleaseBuild.value) {
@@ -851,7 +852,7 @@ function formatPublishedAt(publishedAt: string): string {
 
 async function handleRollback() {
   if (!isAdmin.value) return
-  if (rollingBack.value || containerized.value || !selectedRollbackVersion.value) return
+  if (rollingBack.value || !canUseBinaryUpdater.value || !selectedRollbackVersion.value) return
 
   rollingBack.value = true
   rollbackError.value = ''

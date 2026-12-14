@@ -18,6 +18,7 @@ export type UpdateRepository = typeof DEFAULT_UPDATE_REPOSITORY | typeof OFFICIA
 export interface VersionInfo {
   repository?: UpdateRepository
   containerized?: boolean
+  in_place_available?: boolean
   binary_available?: boolean
   current_version: string
   latest_version: string

@@ -60,12 +60,13 @@ type GitHubReleaseClient interface {
 
 // UpdateService handles software updates
 type UpdateService struct {
-	cache          UpdateCache
-	githubClient   GitHubReleaseClient
-	currentVersion string
-	buildType      string // "source" for manual builds, "release" for CI builds
-	settings       SettingRepository
-	containerized  bool
+	cache                     UpdateCache
+	githubClient              GitHubReleaseClient
+	currentVersion            string
+	buildType                 string // "source" for manual builds, "release" for CI builds
+	settings                  SettingRepository
+	containerized             bool
+	containerUpdateExecutable string
 }
 
 // NewUpdateService creates a new UpdateService
@@ -80,16 +81,17 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 
 // UpdateInfo contains update information
 type UpdateInfo struct {
-	Repository      string       `json:"repository"`
-	Containerized   bool         `json:"containerized"`
-	BinaryAvailable bool         `json:"binary_available"`
-	CurrentVersion  string       `json:"current_version"`
-	LatestVersion   string       `json:"latest_version"`
-	HasUpdate       bool         `json:"has_update"`
-	ReleaseInfo     *ReleaseInfo `json:"release_info,omitempty"`
-	Cached          bool         `json:"cached"`
-	Warning         string       `json:"warning,omitempty"`
-	BuildType       string       `json:"build_type"` // "source" or "release"
+	Repository       string       `json:"repository"`
+	Containerized    bool         `json:"containerized"`
+	InPlaceAvailable bool         `json:"in_place_available"`
+	BinaryAvailable  bool         `json:"binary_available"`
+	CurrentVersion   string       `json:"current_version"`
+	LatestVersion    string       `json:"latest_version"`
+	HasUpdate        bool         `json:"has_update"`
+	ReleaseInfo      *ReleaseInfo `json:"release_info,omitempty"`
+	Cached           bool         `json:"cached"`
+	Warning          string       `json:"warning,omitempty"`
+	BuildType        string       `json:"build_type"` // "source" or "release"
 }
 
 // ReleaseInfo contains GitHub release details
@@ -155,13 +157,14 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 			return cached, nil
 		}
 		return &UpdateInfo{
-			Repository:     repo,
-			Containerized:  s.containerized,
-			CurrentVersion: s.currentVersion,
-			LatestVersion:  s.currentVersion,
-			HasUpdate:      false,
-			Warning:        err.Error(),
-			BuildType:      s.buildType,
+			Repository:       repo,
+			Containerized:    s.containerized,
+			InPlaceAvailable: s.inPlaceAvailable(),
+			CurrentVersion:   s.currentVersion,
+			LatestVersion:    s.currentVersion,
+			HasUpdate:        false,
+			Warning:          err.Error(),
+			BuildType:        s.buildType,
 		}, nil
 	}
 
@@ -173,7 +176,7 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
-	if s.containerized {
+	if !s.inPlaceAvailable() {
 		return ErrUpdateRequiresImage
 	}
 	info, err := s.CheckUpdate(ctx, true)
@@ -193,6 +196,9 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 // Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).
 func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {
 	downloadURL, checksumURL := s.findReleaseAssets(releaseAssets)
+	if s.containerized && checksumURL == "" {
+		return fmt.Errorf("container binary updates require checksums.txt")
+	}
 	if downloadURL == "" {
 		return fmt.Errorf("no compatible release found for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -208,13 +214,9 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	}
 
 	// Get current executable path
-	exePath, err := os.Executable()
+	exePath, err := s.updateExecutable()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to resolve symlinks: %w", err)
+		return err
 	}
 
 	exeDir := filepath.Dir(exePath)
@@ -281,16 +283,12 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 // Rollback restores the previous version
 func (s *UpdateService) Rollback() error {
-	if s.containerized {
+	if !s.inPlaceAvailable() {
 		return ErrUpdateRequiresImage
 	}
-	exePath, err := os.Executable()
+	exePath, err := s.updateExecutable()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to resolve symlinks: %w", err)
+		return err
 	}
 
 	backupFile := exePath + ".backup"
@@ -330,7 +328,7 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 // The target must be one of the versions returned by ListRollbackVersions;
 // anything else (including the current version) is rejected.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
-	if s.containerized {
+	if !s.inPlaceAvailable() {
 		return ErrUpdateRequiresImage
 	}
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
@@ -448,14 +446,15 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context, repo string) (*U
 		}
 	}
 
-	downloadURL, _ := s.findReleaseAssets(assets)
+	downloadURL, checksumURL := s.findReleaseAssets(assets)
 	return &UpdateInfo{
-		Repository:      repo,
-		Containerized:   s.containerized,
-		BinaryAvailable: downloadURL != "",
-		CurrentVersion:  s.currentVersion,
-		LatestVersion:   latestVersion,
-		HasUpdate:       compareVersions(s.currentVersion, latestVersion) < 0,
+		Repository:       repo,
+		Containerized:    s.containerized,
+		InPlaceAvailable: s.inPlaceAvailable(),
+		BinaryAvailable:  downloadURL != "" && (!s.containerized || checksumURL != ""),
+		CurrentVersion:   s.currentVersion,
+		LatestVersion:    latestVersion,
+		HasUpdate:        compareVersions(s.currentVersion, latestVersion) < 0,
 		ReleaseInfo: &ReleaseInfo{
 			Name:        release.Name,
 			Body:        release.Body,
@@ -647,20 +646,21 @@ func (s *UpdateService) getFromCache(ctx context.Context, repo string) (*UpdateI
 	if time.Now().Unix()-cached.Timestamp > updateCacheTTL {
 		return nil, fmt.Errorf("cache expired")
 	}
-	var downloadURL string
+	var downloadURL, checksumURL string
 	if cached.ReleaseInfo != nil {
-		downloadURL, _ = s.findReleaseAssets(cached.ReleaseInfo.Assets)
+		downloadURL, checksumURL = s.findReleaseAssets(cached.ReleaseInfo.Assets)
 	}
 	return &UpdateInfo{
-		Repository:      repo,
-		Containerized:   s.containerized,
-		BinaryAvailable: downloadURL != "",
-		CurrentVersion:  s.currentVersion,
-		LatestVersion:   cached.Latest,
-		HasUpdate:       compareVersions(s.currentVersion, cached.Latest) < 0,
-		ReleaseInfo:     cached.ReleaseInfo,
-		Cached:          true,
-		BuildType:       s.buildType,
+		Repository:       repo,
+		Containerized:    s.containerized,
+		InPlaceAvailable: s.inPlaceAvailable(),
+		BinaryAvailable:  downloadURL != "" && (!s.containerized || checksumURL != ""),
+		CurrentVersion:   s.currentVersion,
+		LatestVersion:    cached.Latest,
+		HasUpdate:        compareVersions(s.currentVersion, cached.Latest) < 0,
+		ReleaseInfo:      cached.ReleaseInfo,
+		Cached:           true,
+		BuildType:        s.buildType,
 	}, nil
 }
 

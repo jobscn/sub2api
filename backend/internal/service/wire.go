@@ -48,6 +48,9 @@ func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, b
 	svc := NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
 	svc.settings = settings
 	svc.containerized = runningInContainer()
+	if svc.containerized {
+		svc.containerUpdateExecutable = containerUpdateExecutable()
+	}
 	return svc
 }
 

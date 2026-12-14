@@ -27,7 +27,11 @@ func RestartService() error {
 	}
 
 	log.Println("Initiating service restart by graceful exit...")
-	log.Println("systemd will automatically restart the service (Restart=always)")
+	if os.Getenv("SUB2API_DEPLOYMENT") == "docker" {
+		log.Println("Docker will restart the container according to its restart policy")
+	} else {
+		log.Println("systemd will automatically restart the service (Restart=always)")
+	}
 
 	// Give a moment for logs to flush and response to be sent
 	go func() {

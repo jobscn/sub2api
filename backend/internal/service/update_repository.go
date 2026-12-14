@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -64,4 +67,62 @@ func runningInContainer() bool {
 		}
 	}
 	return false
+}
+
+// The image launcher sets the candidate path only after switching to a
+// private writable slot. Do not allow a container to replace the image binary.
+func containerUpdateExecutable() string {
+	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
+		return ""
+	}
+	candidate := os.Getenv("SUB2API_DOCKER_UPDATE_EXECUTABLE")
+	if !filepath.IsAbs(candidate) || filepath.Base(candidate) != "sub2api" {
+		return ""
+	}
+	dir := os.Getenv("DATA_DIR")
+	if dir == "" {
+		dir = "/app/data"
+	}
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	root := filepath.Join(dir, ".sub2api-binary-updates")
+	rel, err := filepath.Rel(root, filepath.Clean(candidate))
+	if err != nil || strings.HasPrefix(rel, "..") || len(strings.Split(rel, string(filepath.Separator))) != 2 {
+		return ""
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil {
+		return ""
+	}
+	target, err := filepath.EvalSymlinks(candidate)
+	if err != nil || target != current {
+		return ""
+	}
+	return target
+}
+
+func (s *UpdateService) inPlaceAvailable() bool {
+	return !s.containerized || s.containerUpdateExecutable != ""
+}
+func (s *UpdateService) updateExecutable() (string, error) {
+	if s.containerized {
+		if s.containerUpdateExecutable == "" {
+			return "", ErrUpdateRequiresImage
+		}
+		return s.containerUpdateExecutable, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("failed to get executable path: %w", err)
+	}
+	p, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve symlinks: %w", err)
+	}
+	return p, nil
 }
