@@ -166,14 +166,16 @@
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
       <BaseDialog :show="!!selectedCacheMiss" :title="t('usage.errors.categories.prompt_cache_miss') + ' · PROMPT_CACHE_MISS'" @close="selectedCacheMiss = null">
         <div v-if="selectedCacheMiss" class="space-y-3 text-sm">
-          <p v-for="side in (['before', 'after'] as const)" :key="side">
+          <div v-for="side in (['before', 'after'] as const)" :key="side" class="space-y-1">
+            <p>
             {{ t('usage.errors.cacheMiss.' + side) }}: {{ new Date(selectedCacheMiss[side].at).toLocaleString() }} ·
             {{ selectedCacheMiss[side].cached.toLocaleString() }} / {{ selectedCacheMiss[side].input.toLocaleString() }} tokens ·
             <code class="break-all">{{ selectedCacheMiss[side].request_id || '—' }}</code>
-          </p>
-          <p>{{ cacheRawStatus(selectedCacheMiss.raw_status) }}</p>
-          <button v-if="selectedCacheMiss.raw_status === 'saved'" class="btn btn-secondary" :disabled="cacheDownloading" @click="downloadSelectedCacheMiss">{{ t('usage.errors.cacheMiss.download') }}</button>
-          <button v-else-if="selectedCacheMiss.raw_status === 'pending'" class="btn btn-secondary" @click="refreshSelectedCacheMiss">{{ t('common.refresh') }}</button>
+            </p>
+            <p>{{ cacheRawStatus(cacheStatusForSide(selectedCacheMiss, side)) }}</p>
+            <button v-if="cacheStatusForSide(selectedCacheMiss, side) === 'saved'" class="btn btn-secondary" :disabled="cacheDownloading" @click="downloadSelectedCacheMiss(side)">{{ t('usage.errors.cacheMiss.download') }} · {{ t('usage.errors.cacheMiss.' + side) }}</button>
+          </div>
+          <button v-if="selectedCacheMiss.raw_status === 'pending' || selectedCacheMiss.raw_before_status === 'pending'" class="btn btn-secondary" @click="refreshSelectedCacheMiss">{{ t('common.refresh') }}</button>
         </div>
       </BaseDialog>
     </div>
@@ -837,12 +839,14 @@ const refreshSelectedCacheMiss = async () => {
   await loadAdminErrors()
   if (selectedCacheMiss.value?.event_id === id) selectedCacheMiss.value = [...cacheMissRows.values()].find(row => row.event_id === id) ?? null
 }
-const downloadSelectedCacheMiss = async () => {
+const cacheStatusForSide = (row: CacheMiss, side: 'before' | 'after') =>
+  side === 'before' ? row.raw_before_status ?? 'unavailable' : row.raw_status
+const downloadSelectedCacheMiss = async (side: 'before' | 'after') => {
   const id = selectedCacheMiss.value?.event_id
   if (!id || cacheDownloading.value) return
   cacheDownloading.value = true
   try {
-    saveAs(await downloadCacheMissRequest(id), `cache-miss-${id}.json`)
+    saveAs(await downloadCacheMissRequest(id, side), `cache-miss-${id}-${side}.json`)
   } catch {
     appStore.showError(t('usage.errors.cacheMiss.unavailable'))
   } finally { cacheDownloading.value = false }

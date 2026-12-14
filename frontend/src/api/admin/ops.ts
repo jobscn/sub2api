@@ -1129,14 +1129,14 @@ export type OpsErrorListQueryParams = {
 export type CacheMissTurn = { request_id: string; at: string; input: number; cached: number }
 export type CacheMiss = {
   event_id: string; user_id: number; api_key_id: number; account_id: number; group_id: number
-  model: string; source: string; before: CacheMissTurn; after: CacheMissTurn; raw_status: string
+  model: string; source: string; before: CacheMissTurn; after: CacheMissTurn; raw_status: string; raw_before_status?: string
 }
 export async function listCacheMisses(params: OpsErrorListQueryParams): Promise<PaginatedResponse<CacheMiss>> {
   const { data } = await apiClient.get<PaginatedResponse<CacheMiss>>('/admin/usage/cache-misses', { params })
   return data
 }
-export async function downloadCacheMissRequest(id: string): Promise<Blob> {
-  const { data } = await apiClient.get<Blob>(`/admin/usage/cache-misses/${encodeURIComponent(id)}/request`, { responseType: 'blob', timeout: 120000 })
+export async function downloadCacheMissRequest(id: string, side: 'before' | 'after' = 'after'): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/admin/usage/cache-misses/${encodeURIComponent(id)}/request`, { params: { side }, responseType: 'blob', timeout: 120000 })
   return data
 }
 

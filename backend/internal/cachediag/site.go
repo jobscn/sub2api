@@ -23,7 +23,8 @@ const (
 	maxSessions = 1024
 	maxEvents   = 512
 	maxBody     = 64 << 20
-	maxStored   = 96 << 20
+	maxStored   = 144 << 20
+	maxRolling  = 144 << 20
 )
 
 type Observation struct {
@@ -33,17 +34,18 @@ type Observation struct {
 	Cached int       `json:"cached"`
 }
 type Incident struct {
-	ID      uint64      `json:"id"`
-	Code    string      `json:"code"`
-	User    int64       `json:"user_id"`
-	Key     int64       `json:"api_key_id"`
-	Account int64       `json:"account_id"`
-	Group   int64       `json:"group_id"`
-	Model   string      `json:"model"`
-	Source  string      `json:"source"`
-	Before  Observation `json:"before"`
-	After   Observation `json:"after"`
-	Raw     string      `json:"raw_status"`
+	ID        uint64      `json:"id"`
+	Code      string      `json:"code"`
+	User      int64       `json:"user_id"`
+	Key       int64       `json:"api_key_id"`
+	Account   int64       `json:"account_id"`
+	Group     int64       `json:"group_id"`
+	Model     string      `json:"model"`
+	Source    string      `json:"source"`
+	Before    Observation `json:"before"`
+	After     Observation `json:"after"`
+	Raw       string      `json:"raw_status"`
+	RawBefore string      `json:"raw_before_status,omitempty"`
 }
 type Ticket struct {
 	scope     [32]byte
@@ -63,17 +65,25 @@ type turn struct {
 	seq          uint64
 	begin        time.Time
 	before, last Observation
+	body         []byte
+	older        []byte
+	bodyStatus   string
 }
 type job struct {
-	id   uint64
-	body []byte
+	id            uint64
+	before, after []byte
+}
+type rawKey struct {
+	id     uint64
+	before bool
 }
 type Site struct {
 	mu          sync.Mutex
 	turns       map[[32]byte]turn
 	seq         uint64
 	events      []Incident
-	raw         map[uint64]*sealed
+	raw         map[rawKey]*sealed
+	memory      int
 	bytes       int
 	busy, dirty bool
 	jobs        chan job
@@ -81,7 +91,7 @@ type Site struct {
 }
 
 func newSite() *Site {
-	return &Site{turns: map[[32]byte]turn{}, raw: map[uint64]*sealed{}, jobs: make(chan job, 1), seal: paceSeal}
+	return &Site{turns: map[[32]byte]turn{}, raw: map[rawKey]*sealed{}, jobs: make(chan job, 1), seal: paceSeal}
 }
 
 var SiteWide = sync.OnceValue(func() *Site {
@@ -108,15 +118,20 @@ func (s *Site) Begin(user, key int64, session string, at time.Time) Ticket {
 	defer s.mu.Unlock()
 	prior, exists := s.turns[digest]
 	if !exists && len(s.turns) >= maxSessions {
-		for k := range s.turns {
+		for k, v := range s.turns {
+			s.memory -= len(v.body) + len(v.older)
 			delete(s.turns, k)
 			break
 		}
 	}
+	s.memory -= len(prior.older)
 	s.seq++
 	t := turn{seq: s.seq, begin: at}
 	if p := prior.last; !p.At.IsZero() && !at.Before(p.At) && at.Sub(p.At) < window {
 		t.before = p
+		t.body, t.bodyStatus = prior.body, prior.bodyStatus
+	} else {
+		s.memory -= len(prior.body)
 	}
 	s.turns[digest] = t
 	return Ticket{digest, s.seq, user, key}
@@ -132,6 +147,17 @@ func cleanText(v string) string {
 		return r
 	}, v)
 }
+func warm(o Observation) bool {
+	return o.Cached >= 4096 && o.Cached >= o.Input/2
+}
+
+func missingBody(status string) string {
+	if status == "" {
+		return "unavailable"
+	}
+	return status
+}
+
 func (s *Site) Complete(k Ticket, r Result, body []byte) {
 	if !k.Valid() {
 		return
@@ -143,37 +169,99 @@ func (s *Site) Complete(k Ticket, r Result, body []byte) {
 		return
 	}
 	if !r.Known || r.Input <= 0 || r.Cached < 0 || r.Cached > r.Input || r.At.Before(p.begin) {
+		s.memory -= len(p.body) + len(p.older)
 		delete(s.turns, k.scope)
 		s.mu.Unlock()
 		return
 	}
 	r.ID = cleanText(r.ID)
 	before := p.before
-	p.before = Observation{}
-	p.last = r.Observation
+	beforeBody, beforeStatus := p.body, missingBody(p.bodyStatus)
+	p.before, p.last = Observation{}, r.Observation
+	p.body, p.bodyStatus = nil, ""
 	s.turns[k.scope] = p
-	if before.At.IsZero() || before.Cached < 4096 || before.Cached < before.Input/2 ||
-		r.Input < before.Input-before.Input/5 || r.Cached > before.Cached/5 || before.Cached-r.Cached < 4096 {
+	miss := !before.At.IsZero() && warm(before) && r.Input >= before.Input-before.Input/5 &&
+		r.Cached <= before.Cached/5 && before.Cached-r.Cached >= 4096
+	if !miss {
+		p.older = beforeBody
+		switch {
+		case len(body) == 0:
+			p.bodyStatus = "unavailable"
+		case len(body) > maxBody || s.memory+len(body) > maxRolling:
+			p.bodyStatus = "limit"
+		default:
+			// Reserve before cloning to bound concurrent allocs, and never clone while
+			// holding the site mutex. A turn that races ahead loses this snapshot.
+			n := len(body)
+			s.memory += n
+			if !r.Owned {
+				p.bodyStatus = "unavailable"
+				s.turns[k.scope] = p
+				s.mu.Unlock()
+				body = bytes.Clone(body)
+				s.mu.Lock()
+				current, present := s.turns[k.scope]
+				if !present || current.seq != k.seq {
+					s.memory -= n
+					s.mu.Unlock()
+					return
+				}
+			}
+			p.body, p.bodyStatus = body, "available"
+		}
+		s.turns[k.scope] = p
 		s.mu.Unlock()
 		return
 	}
+
 	id := uint64(time.Now().UnixNano())
 	if n := len(s.events); n > 0 && id <= s.events[n-1].ID {
 		id = s.events[n-1].ID + 1
 	}
-	e := Incident{ID: id, Code: Code, User: k.user, Key: k.key, Account: r.Account, Group: r.Group, Model: cleanText(r.Model), Source: r.Source, Before: before, After: r.Observation}
-	accepted := false
+	e := Incident{ID: id, Code: Code, User: k.user, Key: k.key, Account: r.Account, Group: r.Group,
+		Model: cleanText(r.Model), Source: r.Source, Before: before, After: r.Observation}
+	j := job{id: id}
+	budget := maxStored - s.bytes
+	// Prefer retaining a complete pair. If a side is unavailable, keep an
+	// available side rather than recording neither. Never wait for the writer.
 	switch {
-	case len(body) == 0:
-		e.Raw = "unavailable"
-	case len(body) > maxBody || s.bytes+len(body) > maxStored:
-		e.Raw = "limit"
-	case s.busy:
-		e.Raw = "busy"
+	case len(beforeBody) > 0 && len(body) > 0 && len(body) <= maxBody &&
+		len(beforeBody)+len(body) <= budget && !s.busy && s.memory+len(body) <= maxRolling:
+		j.before, j.after = beforeBody, body
+		e.RawBefore, e.Raw = "pending", "pending"
 	default:
-		e.Raw = "pending"
+		// Under pressure preserve the prior public behavior: prefer the miss.
+		switch {
+		case len(body) == 0:
+			e.Raw = "unavailable"
+		case len(body) > maxBody || len(body) > budget || s.memory+len(body) > maxRolling:
+			e.Raw = "limit"
+		case s.busy:
+			e.Raw = "busy"
+		default:
+			e.Raw = "pending"
+			j.after = body
+			budget -= len(body)
+		}
+		switch {
+		case len(beforeBody) == 0:
+			e.RawBefore = beforeStatus
+		case len(beforeBody) > budget:
+			e.RawBefore = "limit"
+		case s.busy:
+			e.RawBefore = "busy"
+		default:
+			e.RawBefore = "pending"
+			j.before = beforeBody
+		}
+	}
+	s.memory += len(j.after)
+	if len(j.before) == 0 {
+		s.memory -= len(beforeBody)
+	}
+	accepted := len(j.before)+len(j.after) != 0
+	if accepted {
 		s.busy = true
-		accepted = true
 	}
 	if len(s.events) >= maxEvents {
 		s.events = s.events[1:]
@@ -183,48 +271,73 @@ func (s *Site) Complete(k Ticket, r Result, body []byte) {
 	s.mu.Unlock()
 	if accepted {
 		if !r.Owned {
-			body = bytes.Clone(body)
+			j.after = bytes.Clone(j.after)
 		}
 		select {
-		case s.jobs <- job{id, body}:
+		case s.jobs <- j:
 		default:
-			s.finish(id, nil, errBusy)
+			s.finish(j, nil, nil, errBusy, errBusy)
 		}
 	}
 }
-func (s *Site) write(j job) { snap, err := s.seal(j.body); s.finish(j.id, snap, err) }
+
+func (s *Site) write(j job) {
+	var before, after *sealed
+	var be, ae error
+	if len(j.before) != 0 {
+		before, be = s.seal(j.before)
+	}
+	if len(j.after) != 0 {
+		if be == errPressure {
+			ae = errPressure
+		} else {
+			after, ae = s.seal(j.after)
+		}
+	}
+	s.finish(j, before, after, be, ae)
+}
 
 var errPressure = errors.New("resource pressure")
 var errBusy = errors.New("writer unavailable")
 
-func (s *Site) finish(id uint64, snap *sealed, err error) {
+func (s *Site) finish(j job, before, after *sealed, be, ae error) {
 	s.mu.Lock()
-	saved := false
-	for i := len(s.events) - 1; i >= 0; i-- {
-		e := &s.events[i]
-		if e.ID != id {
-			continue
+	keep := func(old string, key rawKey, snap *sealed, err error) (string, bool) {
+		if old != "pending" {
+			return old, false
 		}
 		switch {
 		case err == errPressure:
-			e.Raw = "pressure"
+			return "pressure", false
 		case err == errBusy:
-			e.Raw = "busy"
+			return "busy", false
 		case err != nil || snap == nil:
-			e.Raw = "io"
+			return "io", false
 		default:
-			e.Raw = "saved"
-			s.raw[id] = snap
+			s.raw[key] = snap
 			s.bytes += snap.size
-			saved = true
+			return "saved", true
 		}
+	}
+	var a, b bool
+	for i := len(s.events) - 1; i >= 0; i-- {
+		e := &s.events[i]
+		if e.ID != j.id {
+			continue
+		}
+		e.RawBefore, b = keep(e.RawBefore, rawKey{j.id, true}, before, be)
+		e.Raw, a = keep(e.Raw, rawKey{j.id, false}, after, ae)
 		s.dirty = true
 		break
 	}
+	s.memory -= len(j.before) + len(j.after)
 	s.busy = false
 	s.mu.Unlock()
-	if !saved {
-		snap.close()
+	if !b {
+		before.close()
+	}
+	if !a {
+		after.close()
 	}
 }
 func (s *Site) List(now time.Time) []Incident {
@@ -240,11 +353,14 @@ func (s *Site) List(now time.Time) []Incident {
 	return out
 }
 func (s *Site) Download(id uint64, now time.Time, send func(int) io.Writer) (bool, error) {
+	return s.DownloadSide(id, false, now, send)
+}
+func (s *Site) DownloadSide(id uint64, before bool, now time.Time, send func(int) io.Writer) (bool, error) {
 	s.mu.Lock()
 	var snap *sealed
 	for _, e := range s.events {
 		if e.ID == id && now.Sub(e.After.At) < retention {
-			snap = s.raw[id]
+			snap = s.raw[rawKey{id, before}]
 			break
 		}
 	}
@@ -289,11 +405,24 @@ func (s *Site) restore(path string, now time.Time) {
 		if e.Raw == "pending" || e.Raw == "saved" {
 			e.Raw = "restart"
 		}
+		if e.RawBefore == "pending" || e.RawBefore == "saved" {
+			e.RawBefore = "restart"
+		}
 		s.events = append(s.events, e)
 	}
 }
 func (s *Site) flush(path string, now time.Time) {
 	s.mu.Lock()
+	for scope, t := range s.turns {
+		observed := t.last.At
+		if observed.IsZero() {
+			observed = t.begin
+		}
+		if now.Sub(observed) >= window {
+			s.memory -= len(t.body) + len(t.older)
+			delete(s.turns, scope)
+		}
+	}
 	live := make(map[uint64]bool, len(s.events))
 	keep := s.events[:0]
 	for _, e := range s.events {
@@ -307,7 +436,7 @@ func (s *Site) flush(path string, now time.Time) {
 	s.events = keep
 	var retired []*sealed
 	for id, r := range s.raw {
-		if !live[id] {
+		if !live[id.id] {
 			delete(s.raw, id)
 			s.bytes -= r.size
 			retired = append(retired, r)

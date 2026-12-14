@@ -4,7 +4,7 @@ import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 
-const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
+const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, downloadCacheMissRequest, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -19,6 +19,7 @@ const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listE
     getById: vi.fn(),
     getModelStats: vi.fn(),
     listErrorLogs: vi.fn(),
+    downloadCacheMissRequest: vi.fn(),
     routeQuery: {} as Record<string, string>,
 		aoaToSheet: vi.fn(() => ({})),
 		sheetAddAoa: vi.fn(),
@@ -87,6 +88,7 @@ vi.mock('xlsx', () => ({
 
 vi.mock('@/api/admin/ops', () => ({
   listErrorLogs,
+  downloadCacheMissRequest,
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -174,6 +176,7 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
     EndpointDistributionChart: true, UserTokenRanking: true,
+    BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' },
   } },
 })
 
@@ -200,6 +203,35 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('downloads each cache-miss original separately and labels missing sides', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const row = {
+      event_id: '42', raw_status: 'saved', raw_before_status: 'saved',
+      before: { at: '2026-12-14T12:00:00Z', cached: 21000, input: 22000, request_id: 'before' },
+      after: { at: '2026-12-14T12:00:01Z', cached: 0, input: 22000, request_id: 'after' },
+    }
+    const blob = new Blob(['fixture'])
+    downloadCacheMissRequest.mockResolvedValue(blob)
+    ;(wrapper.vm as any).selectedCacheMiss = row
+    await wrapper.vm.$nextTick()
+    const button = (side: string) => wrapper.findAll('button').find(b => b.text().includes('cacheMiss.download') && b.text().endsWith('.' + side))
+    await button('before')!.trigger('click')
+    await flushPromises()
+    await button('after')!.trigger('click')
+    await flushPromises()
+    expect(downloadCacheMissRequest).toHaveBeenCalledWith('42', 'before')
+    expect(downloadCacheMissRequest).toHaveBeenCalledWith('42', 'after')
+    expect(saveAs).toHaveBeenCalledWith(blob, 'cache-miss-42-before.json')
+    expect(saveAs).toHaveBeenCalledWith(blob, 'cache-miss-42-after.json')
+    ;(wrapper.vm as any).selectedCacheMiss = { ...row, raw_before_status: 'limit' }
+    await wrapper.vm.$nextTick()
+    expect(button('before')).toBeUndefined()
+    expect(button('after')).toBeDefined()
+    expect(wrapper.text()).toContain('cacheMiss.limit')
+    wrapper.unmount()
   })
 
   it('shows the routed user while applying user_id to usage requests', async () => {

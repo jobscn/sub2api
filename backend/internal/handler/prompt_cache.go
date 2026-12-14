@@ -62,10 +62,15 @@ func (h *UsageHandler) AdminCacheMisses(c *gin.Context) {
 			response.NotFound(c, "Original request unavailable")
 			return
 		}
-		found, err := s.Download(id, now, func(size int) io.Writer {
+		side := c.DefaultQuery("side", "after")
+		if side != "before" && side != "after" {
+			response.BadRequest(c, "Invalid request side")
+			return
+		}
+		found, err := s.DownloadSide(id, side == "before", now, func(size int) io.Writer {
 			c.Header("Content-Length", strconv.Itoa(size))
 			c.Header("Content-Type", "application/octet-stream")
-			c.Header("Content-Disposition", "attachment; filename=cache-miss-"+strconv.FormatUint(id, 10)+".json")
+			c.Header("Content-Disposition", "attachment; filename=cache-miss-"+strconv.FormatUint(id, 10)+"-"+side+".json")
 			return c.Writer
 		})
 		if !found || (err != nil && !c.Writer.Written()) {

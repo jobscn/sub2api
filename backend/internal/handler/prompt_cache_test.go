@@ -51,11 +51,16 @@ func TestAdminCacheMisses(t *testing.T) {
 	}
 	s := cachediag.SiteWide()
 	now := time.Now().Add(-time.Second)
+	const prior = `{"input":"before"}`
 	const body = `{"input":"synthetic"}`
 	for i, n := range []int{18000, 0} {
 		at := now.Add(time.Duration(i) * time.Millisecond)
+		request := body
+		if i == 0 {
+			request = prior
+		}
 		ticket := s.Begin(88, 12, "foreign owner", at)
-		s.Complete(ticket, cachediag.Result{Known: true, Observation: cachediag.Observation{ID: fmt.Sprint(i + 1), At: at, Input: 20000, Cached: n}}, []byte(body))
+		s.Complete(ticket, cachediag.Result{Known: true, Observation: cachediag.Observation{ID: fmt.Sprint(i + 1), At: at, Input: 20000, Cached: n}}, []byte(request))
 	}
 	var data struct {
 		Data struct {
@@ -70,7 +75,7 @@ func TestAdminCacheMisses(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	download := path + "/" + data.Data.Items[0].ID + "/request"
-	for until := time.Now().Add(4 * time.Second); ; {
+	for until := time.Now().Add(6 * time.Second); ; {
 		w = call("admin", download)
 		if w.Code == 200 {
 			break
@@ -79,6 +84,12 @@ func TestAdminCacheMisses(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if b := call("admin", download+"?side=before"); b.Code != 200 || b.Body.String() != prior || call("key", download+"?side=before").Code != 403 {
+		t.Fatal("wrong before response", b.Code, b.Body.String())
+	}
+	if b := call("admin", download+"?side=wrong"); b.Code != 400 {
+		t.Fatal(b.Code)
 	}
 	if w.Body.String() != body || w.Header().Get("Cache-Control") != "private, no-store" || call("user", download).Code != 403 {
 		t.Fatal(w.Body.String())
