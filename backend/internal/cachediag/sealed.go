@@ -19,7 +19,9 @@ type sealed struct {
 	size int
 }
 
-func seal(body []byte) (*sealed, error) {
+func seal(body []byte) (*sealed, error) { return sealPaced(body, nil) }
+
+func sealPaced(body []byte, pace func(int) error) (*sealed, error) {
 	var key [32]byte
 	rand.Read(key[:])
 	block, err := aes.NewCipher(key[:])
@@ -42,6 +44,12 @@ func seal(body []byte) (*sealed, error) {
 	buf := make([]byte, chunk+a.Overhead())
 	var nonce [12]byte
 	for i := 0; i < len(body); i += chunk {
+		if pace != nil {
+			if err := pace(i); err != nil {
+				f.Close()
+				return nil, err
+			}
+		}
 		binary.BigEndian.PutUint64(nonce[4:], uint64(i))
 		if _, err = f.Write(a.Seal(buf[:0], nonce[:], body[i:min(i+chunk, len(body))], nil)); err != nil {
 			f.Close()

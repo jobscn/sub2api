@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/cachediag"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -448,8 +449,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	cacheTicket := beginPromptCache(c, apiKey)
 	// Read request body
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	body, cacheExact, err := readLenientJSONRequestBodyWithExactness(c.Request, h.cfg)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -1205,7 +1207,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
 		if !legacyCompact && !nativeV2 && result != nil {
-			observePromptCache(c, apiKey, account, result, sessionHashBody, "http_inbound", resolveOpenAIUpstreamEndpoint(c, account, result), requestStart)
+			var original []byte
+			if cacheExact {
+				original = sessionHashBody
+			}
+			observePromptCache(c, cacheTicket, apiKey, account, result, original, "http_inbound")
 		}
 		reqLog.Debug("openai.request_completed",
 			zap.Int64("account_id", account.ID),
@@ -3021,6 +3027,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	firstTurnStartedAt := time.Now()
+	firstCacheTicket := beginPromptCache(c, apiKey)
 	if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "unsupported websocket message type")
 		return
@@ -3148,26 +3155,27 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	cyberBlockedThisConn := false
 	cyberBlockPendingAfterFailover := false
 	var cyberTurnBodiesMu sync.Mutex
-	// Native WS does not always emit TurnStarted. Keep diagnostic arrival times
-	// separate from billing clocks and reuse the existing body snapshots.
-	observedAt := map[int]time.Time{1: firstTurnStartedAt}
+	// Reuse only verified byte-exact WS snapshots, without another hot-path copy.
+	cacheTickets := map[int]cachediag.Ticket{1: firstCacheTicket}
+	cacheExact := make(map[int]bool)
 	cyberTurnBodies := map[int][]byte{1: append([]byte(nil), firstMessage...)}
 	setCyberTurnBody := func(turn int, payload []byte) {
 		cyberTurnBodiesMu.Lock()
-		if _, seen := observedAt[turn]; !seen {
-			observedAt[turn] = time.Now()
+		if _, seen := cacheTickets[turn]; !seen {
+			cacheTickets[turn] = beginPromptCache(c, apiKey)
 		}
 		cyberTurnBodies[turn] = append([]byte(nil), payload...)
 		cyberTurnBodiesMu.Unlock()
 	}
-	takeCyberTurnBody := func(turn int) ([]byte, time.Time) {
+	takeCyberTurnBody := func(turn int) ([]byte, cachediag.Ticket, bool) {
 		cyberTurnBodiesMu.Lock()
 		body := cyberTurnBodies[turn]
 		delete(cyberTurnBodies, turn)
-		received := observedAt[turn]
-		delete(observedAt, turn)
+		ticket, exact := cacheTickets[turn], cacheExact[turn]
+		delete(cacheTickets, turn)
+		delete(cacheExact, turn)
 		cyberTurnBodiesMu.Unlock()
-		return body, received
+		return body, ticket, exact
 	}
 
 	// 解析渠道级模型映射
@@ -3583,6 +3591,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
+			NoteCacheRequestExact: func(turn int, exact bool) {
+				cyberTurnBodiesMu.Lock()
+				cacheExact[turn] = exact
+				cyberTurnBodiesMu.Unlock()
+			},
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
@@ -3706,7 +3719,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
-				cyberBlockBody, received := takeCyberTurnBody(turn)
+				cyberBlockBody, cacheTicket, exact := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
 				// 同步预捕获（task 闭包由 worker 池异步执行，届时 mark 已清除）。
@@ -3814,7 +3827,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn == 1 {
 						stage = "ws_first"
 					}
-					observePromptCache(c, turnBillingAPIKey, account, result, cyberBlockBody, stage, upstreamEndpoint, received)
+					var original []byte
+					if exact || turn == 1 {
+						original = cyberBlockBody
+					}
+					observePromptCache(c, cacheTicket, turnBillingAPIKey, account, result, original, stage)
 				}
 			},
 		}

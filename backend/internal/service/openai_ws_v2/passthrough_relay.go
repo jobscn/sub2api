@@ -30,6 +30,7 @@ type Usage struct {
 	OutputTokens             int
 	CacheCreationInputTokens int
 	CacheReadInputTokens     int
+	CacheReadZeroReported    bool `json:"-"`
 	ImageOutputTokens        int
 }
 
@@ -1161,6 +1162,7 @@ func parseUsageAndAccumulate(
 		OutputTokens:             outputTokens,
 		CacheCreationInputTokens: openAICacheCreationTokensFromUsage(usageResult),
 		CacheReadInputTokens:     cachedTokens,
+		CacheReadZeroReported:    cachedResult.Type == gjson.Number && cachedResult.Raw == "0",
 		ImageOutputTokens:        int(imageTokens),
 	}
 

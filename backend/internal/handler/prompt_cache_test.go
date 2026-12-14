@@ -1,73 +1,86 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
-	"net/http/httptest"
-	"strconv"
-	"testing"
-	"time"
-
+	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/cachediag"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"net/http/httptest"
+	"testing"
+	"time"
 )
 
-func TestPromptCacheUserEndpoints(t *testing.T) {
+func TestAdminCacheMisses(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
-	saved := cachediag.Default
-	store := cachediag.New("")
-	cachediag.Default = func() *cachediag.Store { return store }
-	defer func() { cachediag.Default = saved }()
+	r := gin.New()
 	h := &UsageHandler{}
-	router := gin.New()
-	router.Use(func(c *gin.Context) {
-		id, _ := strconv.ParseInt(c.GetHeader("X-Test-Owner"), 10, 64)
-		if id > 0 {
-			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: id})
+	r.Use(func(c *gin.Context) {
+		actor := c.GetHeader("X-Test-Actor")
+		if actor == "" {
+			return
 		}
+		role, method := service.RoleAdmin, service.AuditAuthMethodJWT
+		if actor == "user" {
+			role = "user"
+		}
+		if actor == "key" {
+			method = "admin_api_key"
+		}
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
+		c.Set(string(middleware.ContextKeyUserRole), role)
+		c.Set("auth_method", method)
 	})
-	router.GET("/usage/cache-diagnostics", h.PromptCache)
-	router.POST("/usage/cache-diagnostics", h.PromptCache)
-	router.GET("/usage/cache-diagnostics/:event/:side", h.PromptCache)
-	call := func(id, method, path string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/usage/cache-diagnostics"+path, bytes.NewBufferString(`{"enabled":true}`))
-		req.Header.Set("X-Test-Owner", id)
+	path := "/admin/usage/cache-misses"
+	r.GET(path, h.AdminCacheMisses)
+	r.GET(path+"/:event/request", h.AdminCacheMisses)
+	call := func(actor, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
+		q := httptest.NewRequest("GET", path, nil)
+		q.Header.Set("X-Test-Actor", actor)
+		r.ServeHTTP(w, q)
 		return w
 	}
-	if call("", "POST", "").Code != 401 || call("77", "POST", "").Code != 200 {
-		t.Fatal("auth")
+	for actor, want := range map[string]int{"": 401, "user": 403, "key": 403} {
+		for _, p := range []string{path, path + "/123/request"} {
+			if w := call(actor, p); w.Code != want {
+				t.Fatal(actor, p, w.Code)
+			}
+		}
 	}
-	defer store.Set(77, false, time.Now())
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("GET", "/v1/responses", nil)
-	c.Request.Header.Set("session_id", "test-conv")
-	key := &service.APIKey{ID: 20, UserID: 77}
-	acc := &service.Account{ID: 3}
-	b := []byte(`{"input":[{"role":"user","content":"hello"}]}`)
-	r := &service.OpenAIForwardResult{Model: "test", Usage: service.OpenAIUsage{InputTokens: 20000, CacheReadInputTokens: 18000}}
-	observePromptCache(c, key, acc, r, b, "ws_first", "route", time.Now())
-	r.Usage.CacheReadInputTokens = 0
-	observePromptCache(c, key, acc, r, b, "ws_before_request", "route", time.Now())
-	var result struct {
-		Data cachediag.State `json:"data"`
+	s := cachediag.SiteWide()
+	now := time.Now().Add(-time.Second)
+	const body = `{"input":"synthetic"}`
+	for i, n := range []int{18000, 0} {
+		at := now.Add(time.Duration(i) * time.Millisecond)
+		ticket := s.Begin(88, 12, "foreign owner", at)
+		s.Complete(ticket, cachediag.Result{Known: true, Observation: cachediag.Observation{ID: fmt.Sprint(i + 1), At: at, Input: 20000, Cached: n}}, []byte(body))
 	}
-	w := call("77", "GET", "")
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Data.Pair == "" {
+	var data struct {
+		Data struct {
+			Items []struct {
+				ID    string `json:"event_id"`
+				Owner int64  `json:"user_id"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	w := call("admin", path+"?user_id=88")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data.Data.Items) != 1 || data.Data.Items[0].Owner != 88 {
 		t.Fatal(w.Body.String())
 	}
-	path := "/" + result.Data.Pair + "/before"
-	if call("78", "GET", path).Code != 404 || call("", "GET", path).Code != 401 {
-		t.Fatal("cross-user")
+	download := path + "/" + data.Data.Items[0].ID + "/request"
+	for until := time.Now().Add(4 * time.Second); ; {
+		w = call("admin", download)
+		if w.Code == 200 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal(w.Body.String())
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	snap := call("77", "GET", path)
-	if snap.Code != 200 || !bytes.Equal(snap.Body.Bytes(), b) || snap.Header().Get("Cache-Control") != "private, no-store" {
-		t.Fatal(snap)
-	}
-	if !bytes.Equal(call("77", "GET", path+"?preview=4").Body.Bytes(), b[4:]) {
-		t.Fatal("preview")
+	if w.Body.String() != body || w.Header().Get("Cache-Control") != "private, no-store" || call("user", download).Code != 403 {
+		t.Fatal(w.Body.String())
 	}
 }

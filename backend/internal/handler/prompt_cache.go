@@ -1,46 +1,47 @@
 package handler
 
 import (
-	"io"
-	"strconv"
-	"strings"
-	"time"
-
 	"github.com/Wei-Shaw/sub2api/internal/cachediag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 )
 
-func observePromptCache(c *gin.Context, key *service.APIKey, account *service.Account, result *service.OpenAIForwardResult, body []byte, stage, route string, started time.Time) {
-	if key == nil || account == nil || result == nil || !result.SucceededForScheduling() || service.GetOpsCyberPolicy(c) != nil {
-		return
+func beginPromptCache(c *gin.Context, k *service.APIKey) cachediag.Ticket {
+	if k == nil {
+		return cachediag.Ticket{}
 	}
-	session := service.ExtractClientSessionID(c)
-	if session == "" {
-		return
-	}
-	// If the client distinguishes thread from session, require both to match.
+	s := service.ExtractClientSessionID(c)
 	conv := strings.TrimSpace(c.GetHeader("conversation_id"))
-	if len(conv) > 255 || strings.ContainsAny(conv, "\x00\r\n") {
+	if s == "" || len(conv) > 255 || strings.ContainsAny(conv, "\x00\r\n") {
+		return cachediag.Ticket{}
+	}
+	return cachediag.SiteWide().Begin(k.UserID, k.ID, s+"\x00"+conv, time.Now())
+}
+func observePromptCache(c *gin.Context, t cachediag.Ticket, k *service.APIKey, account *service.Account, r *service.OpenAIForwardResult, body []byte, source string) {
+	if !t.Valid() || k == nil || account == nil || r == nil || !r.SucceededForScheduling() || service.GetOpsCyberPolicy(c) != nil {
 		return
 	}
-	if conv != "" {
-		session += "\x00" + conv
-	}
-	model := result.UpstreamModel
+	model := r.Model
 	if model == "" {
-		model = result.Model
+		model = r.UpstreamModel
 	}
-	cachediag.Default().Observe(cachediag.Sample{
-		Scope:   cachediag.Scope{Owner: key.UserID, Key: key.ID, Session: session},
-		Turn:    cachediag.Turn{At: time.Now(), Stage: stage, Input: result.Usage.InputTokens, Cached: result.Usage.CacheReadInputTokens},
-		Account: account.ID, Model: model, Route: route, Started: started}, body)
+	var group int64
+	if k.GroupID != nil {
+		group = *k.GroupID
+	}
+	cachediag.SiteWide().Complete(t, cachediag.Result{
+		Observation: cachediag.Observation{ID: r.RequestID, At: time.Now(), Input: r.Usage.InputTokens, Cached: r.Usage.CacheReadInputTokens},
+		Account:     account.ID, Group: group, Model: model, Source: source, Known: r.Usage.HasReportedCacheRead(), Owned: strings.HasPrefix(source, "ws_"),
+	}, body)
 }
-
-// No caller-supplied user or API key selects the owner of a stored pair.
-func (h *UsageHandler) PromptCache(c *gin.Context) {
+func (h *UsageHandler) AdminCacheMisses(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	sub, ok := middleware.GetAuthSubjectFromContext(c)
@@ -48,46 +49,62 @@ func (h *UsageHandler) PromptCache(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	s := cachediag.Default()
-	now := time.Now()
-	if c.Request.Method == "POST" {
-		var req struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if c.ShouldBindJSON(&req) != nil || req.Enabled == nil {
-			response.BadRequest(c, "enabled is required")
-			return
-		}
-		if !s.Set(sub.UserID, *req.Enabled, now) {
-			response.Error(c, 429, "Capture capacity reached")
-			return
-		}
+	role, _ := middleware.GetUserRoleFromContext(c)
+	if role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.Forbidden(c, "Administrator session required")
+		return
 	}
-	if id := c.Param("event"); id != "" {
-		offset := -1
-		if start, exists := c.GetQuery("preview"); exists {
-			n, err := strconv.Atoi(start)
-			if err != nil || n < 0 {
-				response.BadRequest(c, "Invalid preview offset")
-				return
-			}
-			offset = n
+	s := cachediag.SiteWide()
+	now := time.Now()
+	if rawID := c.Param("event"); rawID != "" {
+		id, err := strconv.ParseUint(rawID, 10, 64)
+		if err != nil {
+			response.NotFound(c, "Original request unavailable")
+			return
 		}
-		if !s.Read(sub.UserID, id, c.Param("side"), now, offset, func(size int) io.Writer {
+		found, err := s.Download(id, now, func(size int) io.Writer {
 			c.Header("Content-Length", strconv.Itoa(size))
 			c.Header("Content-Type", "application/octet-stream")
-			c.Header("Content-Disposition", "attachment; filename=observed-request.json")
+			c.Header("Content-Disposition", "attachment; filename=cache-miss-"+strconv.FormatUint(id, 10)+".json")
 			return c.Writer
-		}) {
-			if !c.Writer.Written() {
-				c.Writer.Header().Del("Content-Length")
-				c.Writer.Header().Del("Content-Disposition")
-				response.NotFound(c, "Snapshot unavailable")
-			} else {
-				c.Abort()
-			}
+		})
+		if !found || (err != nil && !c.Writer.Written()) {
+			c.Writer.Header().Del("Content-Length")
+			c.Writer.Header().Del("Content-Disposition")
+			response.NotFound(c, "Original request unavailable")
+		} else if err != nil {
+			c.Abort()
 		}
 		return
 	}
-	response.Success(c, s.List(sub.UserID, now))
+	page, size := response.ParsePagination(c)
+	start, se := time.Parse(time.RFC3339Nano, c.Query("start_time"))
+	end, ee := time.Parse(time.RFC3339Nano, c.Query("end_time"))
+	num := func(q string) int64 { n, _ := strconv.ParseInt(c.Query(q), 10, 64); return n }
+	user, key, account, group, model := num("user_id"), num("api_key_id"), num("account_id"), num("group_id"), c.Query("model")
+	type Row struct {
+		cachediag.Incident
+		EventID string `json:"event_id"`
+	}
+	rows := make([]Row, 0)
+	for _, e := range s.List(now) {
+		if user > 0 && e.User != user || key > 0 && e.Key != key || account > 0 && e.Account != account || group > 0 && e.Group != group || model != "" && e.Model != model || se == nil && e.After.At.Before(start) || ee == nil && e.After.At.After(end) {
+			continue
+		}
+		rows = append(rows, Row{e, strconv.FormatUint(e.ID, 10)})
+	}
+	if c.Query("sort_by") == "model" {
+		slices.SortStableFunc(rows, func(a, b Row) int { return strings.Compare(b.Model, a.Model) })
+	}
+	if c.Query("sort_order") == "asc" {
+		slices.Reverse(rows)
+	}
+	total := len(rows)
+	if page > (total+size-1)/size {
+		rows = rows[:0]
+	} else {
+		start := (page - 1) * size
+		rows = rows[start:min(start+size, total)]
+	}
+	response.Paginated(c, rows, int64(total), page, size)
 }

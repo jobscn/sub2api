@@ -102,14 +102,14 @@
 
         <template #cell-category="{ row }">
           <span class="text-sm text-gray-900 dark:text-white">
-            {{ t('usage.errors.categories.' + mapErrorCategory(row.phase, row.type)) }}
+            {{ t('usage.errors.categories.' + (row.type === 'PROMPT_CACHE_MISS' ? 'prompt_cache_miss' : mapErrorCategory(row.phase, row.type))) }}
           </span>
         </template>
 
         <template #cell-status="{ row }">
           <div class="flex items-center gap-1.5">
             <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium" :class="getStatusClass(row.status_code)">
-              {{ row.status_code }}
+              {{ row.type === 'PROMPT_CACHE_MISS' ? '—' : row.status_code }}
             </span>
             <span
               v-if="row.severity"
@@ -259,6 +259,7 @@ function formatRequestType(type: number | null | undefined): string {
 
 // 徽章配色对齐用量明细(UsageTable)的 bg-X-100/text-X-800 体系
 function getTypeBadge(log: OpsErrorLog): { label: string; className: string } {
+  if (log.type === 'PROMPT_CACHE_MISS') return { label: t('usage.errors.categories.prompt_cache_miss'), className: 'bg-amber-100 text-amber-800' }
   const phase = String(log.phase || '').toLowerCase()
   const owner = String(log.error_owner || '').toLowerCase()
 

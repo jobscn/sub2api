@@ -235,6 +235,12 @@ type OpenAIUsage struct {
 	ImageOutputTokens           int `json:"image_output_tokens,omitempty"`
 
 	cacheCreationInputTokensPresent bool
+	cacheReadZeroReported           bool
+}
+
+// HasReportedCacheRead distinguishes explicit zero from absent compatible-provider usage.
+func (u OpenAIUsage) HasReportedCacheRead() bool {
+	return u.CacheReadInputTokens > 0 || u.cacheReadZeroReported
 }
 
 // OpenAIForwardResult represents the result of forwarding

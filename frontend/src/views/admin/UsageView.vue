@@ -164,6 +164,18 @@
         </div>
       </div>
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
+      <BaseDialog :show="!!selectedCacheMiss" :title="t('usage.errors.categories.prompt_cache_miss') + ' · PROMPT_CACHE_MISS'" @close="selectedCacheMiss = null">
+        <div v-if="selectedCacheMiss" class="space-y-3 text-sm">
+          <p v-for="side in (['before', 'after'] as const)" :key="side">
+            {{ t('usage.errors.cacheMiss.' + side) }}: {{ new Date(selectedCacheMiss[side].at).toLocaleString() }} ·
+            {{ selectedCacheMiss[side].cached.toLocaleString() }} / {{ selectedCacheMiss[side].input.toLocaleString() }} tokens ·
+            <code class="break-all">{{ selectedCacheMiss[side].request_id || '—' }}</code>
+          </p>
+          <p>{{ cacheRawStatus(selectedCacheMiss.raw_status) }}</p>
+          <button v-if="selectedCacheMiss.raw_status === 'saved'" class="btn btn-secondary" :disabled="cacheDownloading" @click="downloadSelectedCacheMiss">{{ t('usage.errors.cacheMiss.download') }}</button>
+          <button v-else-if="selectedCacheMiss.raw_status === 'pending'" class="btn btn-secondary" @click="refreshSelectedCacheMiss">{{ t('common.refresh') }}</button>
+        </div>
+      </BaseDialog>
     </div>
   </AppLayout>
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
@@ -200,8 +212,9 @@ import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
-import { listErrorLogs } from '@/api/admin/ops'
-import type { OpsErrorLog } from '@/api/admin/ops'
+import { listErrorLogs, listCacheMisses, downloadCacheMissRequest } from '@/api/admin/ops'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import type { CacheMiss, OpsErrorLog, OpsErrorListQueryParams } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -799,7 +812,7 @@ const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 
 const switchTab = (tab: DetailTab) => {
   activeTab.value = tab
-  if (tab === 'errors' && errRows.value.length === 0) loadAdminErrors()
+  if (tab === 'errors') loadAdminErrors()
   if (tab === 'ranking') rankingMounted.value = true
 }
 
@@ -813,15 +826,38 @@ const errSortBy = ref('created_at')
 const errSortOrder = ref<'asc' | 'desc'>('desc')
 const showErrorModal = ref(false)
 const selectedErrorId = ref<number | null>(null)
+const selectedCacheMiss = ref<CacheMiss | null>(null)
+const cacheDownloading = ref(false)
+const cacheMissRows = new Map<number, CacheMiss>()
+let errGeneration = 0
+const cacheRawStatus = (status: string) => t('usage.errors.cacheMiss.' + (
+  ['saved', 'pending', 'busy', 'limit', 'io', 'restart', 'pressure'].includes(status) ? status : 'unavailable'))
+const refreshSelectedCacheMiss = async () => {
+  const id = selectedCacheMiss.value?.event_id
+  await loadAdminErrors()
+  if (selectedCacheMiss.value?.event_id === id) selectedCacheMiss.value = [...cacheMissRows.values()].find(row => row.event_id === id) ?? null
+}
+const downloadSelectedCacheMiss = async () => {
+  const id = selectedCacheMiss.value?.event_id
+  if (!id || cacheDownloading.value) return
+  cacheDownloading.value = true
+  try {
+    saveAs(await downloadCacheMissRequest(id), `cache-miss-${id}.json`)
+  } catch {
+    appStore.showError(t('usage.errors.cacheMiss.unavailable'))
+  } finally { cacheDownloading.value = false }
+}
 
 // 注意：'YYYY-MM-DDT00:00:00' 无时区后缀，按本地时区解析后再转 UTC——与页面其它日期处理语义一致，刻意如此，勿改成 'T00:00:00Z'
 const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
+  const generation = ++errGeneration
+  const cacheOnly = filters.value.error_category === 'PROMPT_CACHE_MISS'
   errLoading.value = true
   try {
-    const resp = await listErrorLogs({
+    const params: OpsErrorListQueryParams = {
       page: errPage.value,
       page_size: errPageSize.value,
       view: 'all',
@@ -837,14 +873,36 @@ const loadAdminErrors = async () => {
       status_codes: filters.value.status_code != null ? String(filters.value.status_code) : undefined,
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
-    })
-    errRows.value = resp.items
-    errTotal.value = resp.total
+    }
+    if (cacheOnly) {
+      const resp = await listCacheMisses(params)
+      if (generation !== errGeneration) return
+      cacheMissRows.clear()
+      errRows.value = resp.items.map((row, index) => {
+        const id = -(index + 1)
+        cacheMissRows.set(id, row)
+        return {
+          id, created_at: row.after.at, phase: 'cache', type: 'PROMPT_CACHE_MISS', error_owner: '', error_source: 'gateway',
+          severity: '', status_code: 0, platform: 'openai', model: row.model, resolved: false, client_request_id: '', request_id: row.after.request_id,
+          message: `PROMPT_CACHE_MISS · ${row.before.cached.toLocaleString()} → ${row.after.cached.toLocaleString()}`,
+          user_id: row.user_id, user_email: '', api_key_id: row.api_key_id, account_id: row.account_id, account_name: '', group_id: row.group_id, group_name: '',
+          request_type: row.source.startsWith('ws_') ? 3 : null,
+        }
+      })
+      errTotal.value = resp.total
+    } else {
+      const resp = await listErrorLogs(params)
+      if (generation !== errGeneration) return
+      cacheMissRows.clear()
+      errRows.value = resp.items
+      errTotal.value = resp.total
+    }
   } catch (error) {
+    if (generation !== errGeneration) return
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (generation === errGeneration) errLoading.value = false
   }
 }
 
@@ -856,7 +914,11 @@ const onErrSort = (sortBy: string, sortOrder: 'asc' | 'desc') => {
 }
 const onErrPage = (p: number) => { errPage.value = p; loadAdminErrors() }
 const onErrPageSize = (s: number) => { errPageSize.value = s; errPage.value = 1; loadAdminErrors() }
-const openError = (id: number) => { selectedErrorId.value = id; showErrorModal.value = true }
+const openError = (id: number) => {
+  if (id < 0) { selectedCacheMiss.value = cacheMissRows.get(id) ?? null; return }
+  selectedErrorId.value = id
+  showErrorModal.value = true
+}
 
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)

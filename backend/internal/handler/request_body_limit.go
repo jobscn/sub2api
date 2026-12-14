@@ -35,3 +35,7 @@ func gatewayMaxBodySize(cfg *config.Config) int64 {
 	}
 	return cfg.Gateway.MaxBodySize
 }
+
+func readLenientJSONRequestBodyWithExactness(req *http.Request, cfg *config.Config) ([]byte, bool, error) {
+	return pkghttputil.ReadLenientJSONRequestBodyWithExactness(req, gatewayMaxBodySize(cfg))
+}

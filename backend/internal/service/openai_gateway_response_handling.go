@@ -1779,10 +1779,20 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		CacheCreation30mInputTokens: cache30m,
 		CacheCreation12hInputTokens: cache12h,
 		CacheReadInputTokens:        cacheReadTokens,
+		cacheReadZeroReported:       cacheReadTokens == 0 && hasOpenAIExplicitZeroCache(value),
 		ImageOutputTokens:           int(imageOutputTokens),
 	}, true
 }
 
+func hasOpenAIExplicitZeroCache(value gjson.Result) bool {
+	for _, p := range []string{"input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "prompt_cache_hit_tokens"} {
+		v := value.Get(p)
+		if v.Exists() {
+			return v.Type == gjson.Number && v.Raw == "0"
+		}
+	}
+	return false
+}
 func openAICacheReadTokensFromUsage(value gjson.Result) int {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cached_tokens"),
