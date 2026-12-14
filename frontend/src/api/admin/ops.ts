@@ -1130,6 +1130,7 @@ export type CacheMissTurn = { request_id: string; at: string; input: number; cac
 export type CacheMiss = {
   event_id: string; user_id: number; api_key_id: number; account_id: number; group_id: number
   model: string; source: string; before: CacheMissTurn; after: CacheMissTurn; raw_status: string
+  archive_path?: string
 }
 export async function listCacheMisses(params: OpsErrorListQueryParams): Promise<PaginatedResponse<CacheMiss>> {
   const { data } = await apiClient.get<PaginatedResponse<CacheMiss>>('/admin/usage/cache-misses', { params })

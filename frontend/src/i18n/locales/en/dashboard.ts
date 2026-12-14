@@ -493,6 +493,8 @@ export default {
         after: 'Affected request',
         download: 'Download original request',
         saved: 'Original request may contain private content.',
+        archived: 'Both requests are archived. Retrieve before.json and after.json via SSH from the data directory.',
+        disabled: 'Request retention was off. Only the cache drop event was recorded.',
         pending: 'Waiting for background save.',
         busy: 'Writer busy; original not saved.',
         limit: 'Size or storage limit; original not saved.',

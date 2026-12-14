@@ -521,6 +521,10 @@ export default {
         saved: 'OpenCode Go 用量刷新设置已保存',
         saveFailed: '保存 OpenCode Go 用量刷新设置失败'
       },
+      promptCacheRetention: {
+        title: '掉缓存原文留存',
+        hint: '开启后，在内存中留存各 OpenAI Responses 会话最近一轮可用于对比的入站请求。检测到掉缓存时，将前后两份原文保存到 data/log/cache-misses/。原文可能包含敏感信息。关闭后清空内存快照。',
+      },
       gatewayForwarding: {
         title: '请求转发行为',
         description: '控制请求转发到上游 OAuth 账号时的行为',

@@ -666,6 +666,7 @@ export interface SystemSettings {
   openai_codex_user_agent: string;
   openai_codex_client_version: string;
   openai_codex_client_version_synced: string;
+  prompt_cache_retention_enabled: boolean;
   openai_codex_version_auto_sync_enabled: boolean;
   claude_code_client_version: string;
   claude_code_client_version_synced: string;
@@ -993,6 +994,7 @@ export interface UpdateSettingsRequest {
   antigravity_user_agent_version?: string;
   openai_codex_user_agent?: string;
   openai_codex_client_version?: string;
+  prompt_cache_retention_enabled?: boolean;
   openai_codex_version_auto_sync_enabled?: boolean;
   claude_code_client_version?: string;
   claude_code_version_auto_sync_enabled?: boolean;

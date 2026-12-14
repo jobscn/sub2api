@@ -488,6 +488,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.OpenAICodexClientVersion != after.OpenAICodexClientVersion {
 		changed = append(changed, "openai_codex_client_version")
 	}
+	if before.PromptCacheRetentionEnabled != after.PromptCacheRetentionEnabled {
+		changed = append(changed, "prompt_cache_retention_enabled")
+	}
 	if before.OpenAICodexVersionAutoSyncEnabled != after.OpenAICodexVersionAutoSyncEnabled {
 		changed = append(changed, "openai_codex_version_auto_sync_enabled")
 	}

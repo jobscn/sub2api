@@ -172,7 +172,8 @@
             <code class="break-all">{{ selectedCacheMiss[side].request_id || '—' }}</code>
           </p>
           <p>{{ cacheRawStatus(selectedCacheMiss.raw_status) }}</p>
-          <button v-if="selectedCacheMiss.raw_status === 'saved'" class="btn btn-secondary" :disabled="cacheDownloading" @click="downloadSelectedCacheMiss">{{ t('usage.errors.cacheMiss.download') }}</button>
+          <code v-if="selectedCacheMiss.archive_path" class="block break-all select-all">{{ selectedCacheMiss.archive_path }}</code>
+          <button v-else-if="selectedCacheMiss.raw_status === 'saved'" class="btn btn-secondary" :disabled="cacheDownloading" @click="downloadSelectedCacheMiss">{{ t('usage.errors.cacheMiss.download') }}</button>
           <button v-else-if="selectedCacheMiss.raw_status === 'pending'" class="btn btn-secondary" @click="refreshSelectedCacheMiss">{{ t('common.refresh') }}</button>
         </div>
       </BaseDialog>
@@ -831,7 +832,7 @@ const cacheDownloading = ref(false)
 const cacheMissRows = new Map<number, CacheMiss>()
 let errGeneration = 0
 const cacheRawStatus = (status: string) => t('usage.errors.cacheMiss.' + (
-  ['saved', 'pending', 'busy', 'limit', 'io', 'restart', 'pressure'].includes(status) ? status : 'unavailable'))
+  ['saved', 'archived', 'disabled', 'pending', 'busy', 'limit', 'io', 'restart', 'pressure'].includes(status) ? status : 'unavailable'))
 const refreshSelectedCacheMiss = async () => {
   const id = selectedCacheMiss.value?.event_id
   await loadAdminErrors()

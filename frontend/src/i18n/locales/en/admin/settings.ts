@@ -528,6 +528,10 @@ export default {
         saved: 'OpenCode Go usage refresh settings saved',
         saveFailed: 'Failed to save OpenCode Go usage refresh settings'
       },
+      promptCacheRetention: {
+        title: 'Retain requests for prompt cache drops',
+        hint: 'Keep the last eligible inbound request per OpenAI Responses session in memory. On a cache drop, save both requests to data/log/cache-misses/. Files may contain sensitive data. Turning this off clears in-memory snapshots.',
+      },
       gatewayForwarding: {
         title: 'Request Forwarding',
         description: 'Control how requests are forwarded to upstream OAuth accounts',

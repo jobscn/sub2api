@@ -50,6 +50,8 @@ func TestAdminCacheMisses(t *testing.T) {
 		}
 	}
 	s := cachediag.SiteWide()
+	s.SetRetention(true)
+	defer s.SetRetention(false)
 	now := time.Now().Add(-time.Second)
 	const body = `{"input":"synthetic"}`
 	for i, n := range []int{18000, 0} {

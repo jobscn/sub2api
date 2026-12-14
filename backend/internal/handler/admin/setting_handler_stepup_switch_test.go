@@ -45,6 +45,26 @@ func doUpdateSettings(t *testing.T, h *SettingHandler, body map[string]any, prep
 	return rec
 }
 
+func TestUpdateSettingsPromptCacheRetention(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	key := service.SettingKeyPromptCacheRetentionEnabled
+	settings, err := h.settingService.GetAllSettings(t.Context())
+	require.NoError(t, err)
+	require.False(t, settings.PromptCacheRetentionEnabled)
+	for _, enabled := range []bool{true, false} {
+		rec := doUpdateSettings(t, h, map[string]any{key: enabled}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, enabled, repo.values[key] == "true")
+		rec = doUpdateSettings(t, h, map[string]any{"site_name": "Test"}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		require.Equal(t, enabled, result.Data[key])
+	}
+}
+
 // 开启开关（false→true）：无认证上下文时拒绝，且带专用错误标记。
 func TestUpdateSettingsEnableStepUpRejectsWithoutSession(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})

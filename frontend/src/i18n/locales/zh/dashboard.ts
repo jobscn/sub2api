@@ -498,6 +498,8 @@ export default {
         after: '本次请求',
         download: '下载原始请求',
         saved: '原始请求已留存，可能包含私密内容。',
+        archived: '两份原文已归档，可通过 SSH 从数据目录取回 before.json 和 after.json。',
+        disabled: '原文留存已关闭，仅记录掉缓存事件。',
         pending: '原始请求等待后台写入。',
         busy: '写入繁忙，未留存原文。',
         limit: '大小或容量超限，未留存原文。',

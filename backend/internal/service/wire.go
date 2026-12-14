@@ -7,6 +7,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/cachediag"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
@@ -808,6 +809,12 @@ func ProvideOpsIngressRejectAggregator(opsRepo OpsRepository, opsService *OpsSer
 // ProvideSettingService wires SettingService with group reader and proxy repo.
 func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config) *SettingService {
 	svc := NewSettingService(settingRepo, cfg)
+	svc.setPromptCacheRetention = cachediag.SiteWide().SetRetention
+	values, err := settingRepo.GetMultiple(context.Background(), []string{SettingKeyPromptCacheRetentionEnabled})
+	if err != nil {
+		logger.LegacyPrintf("service.setting", "Warning: load prompt cache retention failed: %v", err)
+	}
+	svc.setPromptCacheRetention(err == nil && values[SettingKeyPromptCacheRetentionEnabled] == "true")
 	svc.scopedAdminKeyRepo = scopedKeys
 	svc.SetDefaultSubscriptionGroupReader(groupRepo)
 	svc.SetProxyRepository(proxyRepo)
