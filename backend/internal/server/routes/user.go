@@ -107,6 +107,9 @@ func RegisterUserRoutes(
 		usage.Use(panelRateLimiter.Heavy())
 		{
 			usage.GET("", h.Usage.List)
+			usage.GET("/cache-diagnostics", h.Usage.PromptCache)
+			usage.POST("/cache-diagnostics", h.Usage.PromptCache)
+			usage.GET("/cache-diagnostics/:event/:side", h.Usage.PromptCache)
 			usage.GET("/errors", h.Usage.ListErrors)
 			usage.GET("/errors/:id", h.Usage.GetErrorDetail)
 			usage.GET("/:id", h.Usage.GetByID)
