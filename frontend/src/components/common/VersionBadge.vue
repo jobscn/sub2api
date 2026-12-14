@@ -744,7 +744,7 @@ const versionStatusLabel = computed(() => {
 
 const manualUpdateHint = computed(() => {
   if (containerized.value) {
-    return text('请在 1Panel 更换应用镜像：', 'Replace the app image in 1Panel:') + ' ' + dockerImage.value + ':' + latestVersion.value
+    return text('Docker 部署：请按发布说明获取并更新镜像：', 'For Docker deployments, see the release notes to obtain and update the image:') + ' ' + dockerImage.value + ':' + latestVersion.value
   }
   if (isReleaseBuild.value) {
     return text('此版本没有可用于在线更新的二进制包。', 'This release has no compatible binary for in-place updates.')

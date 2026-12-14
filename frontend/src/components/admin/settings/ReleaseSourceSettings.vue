@@ -25,7 +25,7 @@
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
       <p v-if="savedMessage" role="status" class="text-sm text-green-700 dark:text-green-400">{{ savedMessage }}</p>
       <p class="text-xs text-gray-500 dark:text-gray-400">
-        {{ text('Docker / 1Panel：请在原编排中更换 Sub2API 镜像。这里仅切换版本来源，不改容器或数据。', 'Docker / 1Panel: replace the Sub2API image in the existing Compose project. This setting does not change containers or data.') }}
+        {{ text('Docker 部署：请通过现有部署流程更新 Sub2API 镜像。此设置只切换版本来源，不会修改容器或数据。', 'For Docker deployments, update the Sub2API image using your existing deployment workflow. This setting only changes the release source; it does not modify containers or data.') }}
       </p>
     </div>
   </section>
