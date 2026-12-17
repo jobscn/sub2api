@@ -18,13 +18,13 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/Wei-Shaw/sub2api/internal/cachediag"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -655,6 +655,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 
+	videoRead, videoRelease, videoHandled := h.prepareResponsesVideoRead(c, reqLog, apiKey, subject, body, reqModel, legacyCompact, nativeV2, requestPlatform)
+	if videoRelease != nil {
+		defer videoRelease()
+	}
+	if videoHandled {
+		return
+	}
+
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 
@@ -678,10 +686,21 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	// 分组利润控制与结算时间锚点：请求级装配定价上下文——pricingAt 固定本请求的
+	// 在途预留分时倍率、利润门 D 与最终计费高峰因子，选号、槽位终检与全部 failover 重入共用同一门与阈值。
+	// 生图意图只影响能力路由与图片计费，不关门：混合 /v1/responses 请求的
+	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
+	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
+	c.Request = c.Request.WithContext(pricingCtx)
+
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	var inflightEstimate service.InflightEstimateRequest
 	if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
-		inflightEstimate = tokenInflightEstimate(reqModel, body)
+		if videoRead {
+			inflightEstimate = videoReadInflightEstimate(reqModel, body)
+		} else {
+			inflightEstimate = tokenInflightEstimate(reqModel, body)
+		}
 	}
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
 	if err != nil {
@@ -722,19 +741,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	needsResponses := nativeV2 || legacyCompact
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
+	requiredTransport := service.OpenAIUpstreamTransportAny
+	if videoRead {
+		requiredCapability = service.OpenAIEndpointCapabilityCodexVideoRead
+		requiredTransport = service.OpenAIUpstreamTransportHTTPSSE
+	}
+	videoSkippedIncompatible := false
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
 	imageSize := ""
 	if imageSizeRouted {
 		imageSize = service.OpenAIResponsesImageRequestSize(body)
 		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(c.Request.Context(), imageSize))
 	}
-
-	// 分组利润控制：请求级装配定价上下文——pricingAt 固定本请求的
-	// D 与计费高峰因子，选号、槽位终检与全部 failover 重入共用同一门与阈值。
-	// 生图意图只影响能力路由与图片计费，不关门：混合 /v1/responses 请求的
-	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
-	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
-	c.Request = c.Request.WithContext(pricingCtx)
 
 	// composite 账号池 per-attempt 平台策略状态：被配额/渠道限制拒绝的平台记入
 	// deniedPlatforms，重选时以 filtered candidate ctx 传 selector 做整平台 mask；
@@ -770,7 +788,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			sessionHash,
 			forwardModel,
 			failedAccountIDs,
-			service.OpenAIUpstreamTransportAny,
+			requiredTransport,
 			requiredCapability,
 			requireCompact,
 			false,
@@ -786,11 +804,27 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if videoRead && lastFailoverErr == nil && videoSkippedIncompatible {
+				h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
 					return
+				}
+				if videoRead {
+					if sparkModel, unsupported := h.gatewayService.OpenAIVideoReadSparkModelUnsupported(selectionCtx, apiKey, forwardModel); unsupported {
+						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("model %s does not support video_read", sparkModel), streamStarted)
+						return
+					}
+					if h.gatewayService.OpenAIVideoReadLacksCompatibleCredential(selectionCtx, apiKey) {
+						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+						h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+						return
+					}
 				}
 				if imageSizeRouted {
 					if tier, unsupported := h.gatewayService.OpenAIImageSizeTierUnsupported(c.Request.Context(), apiKey.GroupID, forwardModel, imageSize, requiredCapability, ""); unsupported {
@@ -839,6 +873,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
+			failedAccountIDs[account.ID] = struct{}{}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			videoSkippedIncompatible = true
+			continue
+		}
 		// composite 账号池状态归属守卫：携带 previous_response_id 的池请求必须
 		// 命中状态归属账号（StickyPreviousHit），否则在任何转发之前明确拒绝——
 		// 不区分候选平台（CN A→CN B / CN→OpenCode / CN→openai 的未 hit 转移
@@ -982,6 +1025,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
+		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -994,13 +1038,26 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if isPoolAttempt {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
+			if videoRead {
+				workingLease, leaseErr := h.gatewayService.VideoStore().AcquireWorkingLease()
+				if leaseErr != nil {
+					videoSlotErr = leaseErr
+					return nil, leaseErr
+				}
+				defer workingLease.ReleaseAll()
+				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
+		if videoSlotErr != nil {
+			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
+			return
+		}
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
 		if service.GetOpsCyberPolicy(c) != nil {
-			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
+			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -1173,7 +1230,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				if !shouldSkipOpenAIAccountFailureReport(c, err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
@@ -1219,6 +1278,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 		return
 	}
+}
+
+func shouldSkipOpenAIAccountFailureReport(c *gin.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
+		return true
+	}
+	var fastBlocked *service.OpenAIFastBlockedError
+	return errors.As(err, &fastBlocked)
 }
 
 func isOpenAILegacyCompactPath(c *gin.Context) bool {
@@ -3154,29 +3224,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	cyberBlockedThisConn := false
 	cyberBlockPendingAfterFailover := false
-	var cyberTurnBodiesMu sync.Mutex
-	// Reuse only verified byte-exact WS snapshots, without another hot-path copy.
-	cacheTickets := map[int]cachediag.Ticket{1: firstCacheTicket}
-	cacheExact := make(map[int]bool)
-	cyberTurnBodies := map[int][]byte{1: append([]byte(nil), firstMessage...)}
-	setCyberTurnBody := func(turn int, payload []byte) {
-		cyberTurnBodiesMu.Lock()
-		if _, seen := cacheTickets[turn]; !seen {
-			cacheTickets[turn] = beginPromptCache(c, apiKey)
-		}
-		cyberTurnBodies[turn] = append([]byte(nil), payload...)
-		cyberTurnBodiesMu.Unlock()
-	}
-	takeCyberTurnBody := func(turn int) ([]byte, cachediag.Ticket, bool) {
-		cyberTurnBodiesMu.Lock()
-		body := cyberTurnBodies[turn]
-		delete(cyberTurnBodies, turn)
-		ticket, exact := cacheTickets[turn], cacheExact[turn]
-		delete(cacheTickets, turn)
-		delete(cacheExact, turn)
-		cyberTurnBodiesMu.Unlock()
-		return body, ticket, exact
-	}
+	turnBodies := newOpenAIWSTurnBodies(firstCacheTicket)
 
 	// 解析渠道级模型映射
 	channelMappingWS, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
@@ -3591,15 +3639,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
-			NoteCacheRequestExact: func(turn int, exact bool) {
-				cyberTurnBodiesMu.Lock()
-				cacheExact[turn] = exact
-				cyberTurnBodiesMu.Unlock()
-			},
+			NoteCacheRequestExact:       turnBodies.noteExact,
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
-				setCyberTurnBody(turn, payload)
+				turnBodies.set(turn, payload, c, apiKey)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
 				// BeforeTurn 中保留同一检查作为防御式兜底。
@@ -3719,7 +3763,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
-				cyberBlockBody, cacheTicket, exact := takeCyberTurnBody(turn)
+				cyberBlockBody, cacheTicket, exact := turnBodies.take(turn, turnErr != nil)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
 				// 同步预捕获（task 闭包由 worker 池异步执行，届时 mark 已清除）。
@@ -3796,6 +3840,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
@@ -3812,6 +3857,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						QuotaPlatform:      quotaPlatform,
 						SessionID:          sessionID,
 						ChannelUsageFields: turnUsageFields,
+						NativeCompactionV2: nativeV2,
 						PricingAt:          turnRecordPricingAt,
 						CyberBlocked:       cyberBlocked,
 					}); err != nil {
@@ -3828,7 +3874,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						stage = "ws_first"
 					}
 					var original []byte
-					if exact || turn == 1 {
+					if exact {
 						original = cyberBlockBody
 					}
 					observePromptCache(c, cacheTicket, turnBillingAPIKey, account, result, original, stage)
@@ -3846,6 +3892,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			// Each proxy attempt starts at turn 1, and wsFirstMessage may carry
+			// a failover continuation payload rather than the initial frame.
+			turnBodies.reset(wsFirstMessage)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsAttemptCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))

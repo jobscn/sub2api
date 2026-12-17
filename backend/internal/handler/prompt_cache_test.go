@@ -13,7 +13,9 @@ import (
 )
 
 func TestAdminCacheMisses(t *testing.T) {
+	// The site-wide cache opens its data directory once for the whole process.
 	t.Setenv("DATA_DIR", t.TempDir())
+	t.Run("OpenAIWSTurnBodiesRetry", testOpenAIWSTurnBodiesRetry)
 	r := gin.New()
 	h := &UsageHandler{}
 	r.Use(func(c *gin.Context) {
