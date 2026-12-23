@@ -9,10 +9,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,8 +48,19 @@ func (m *mockDockerRelease) DownloadFile(_ context.Context, _ string, dest strin
 func (m *mockDockerRelease) FetchChecksumFile(context.Context, string) ([]byte, error) {
 	return m.checksums, nil
 }
-func dockerMockBinary(version, commit string) []byte {
-	return []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'Sub2API %s (commit: %s, built: mock)'; exit 0; fi\nprintf '%%s\\n' '%s'\nprintf '%%s\\n' \"${SUB2API_DOCKER_UPDATE_EXECUTABLE:-bundled}\"\n", version, commit, version))
+
+// The real update verifier checks ELF headers and executes -version. A shell
+// script cannot represent a valid downloadable release anymore.
+func dockerMockBinary(t *testing.T, version, commit string) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sub2api")
+	cmd := exec.Command("go", "build", "-ldflags", "-s -w -X main.version="+version+" -X main.commit="+commit, "-o", path, "./testdata/docker_binary.go")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return binary
 }
 func dockerMockTar(t *testing.T, b []byte) []byte {
 	t.Helper()
@@ -64,12 +78,18 @@ func TestDockerLegacyUpdaterMockRestartChild(t *testing.T) {
 	if os.Getenv("SUB2API_TEST_CHILD_RESTART") != "1" {
 		return
 	}
+	t.Setenv("SUB2API_EXTERNAL_RESTART", "1")
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	defer signal.Stop(term)
 	if err := sysutil.RestartService(); err != nil {
 		t.Fatal(err)
 	}
-	// Exit(0) in the real restart implementation must pre-empt this exit.
-	time.Sleep(3 * time.Second)
-	os.Exit(11)
+	select {
+	case <-term:
+	case <-time.After(3 * time.Second):
+		t.Fatal("external restart did not request graceful termination")
+	}
 }
 func TestDockerLegacyUpdaterMockLifecycle(t *testing.T) {
 	bwrap := os.Getenv("SUB2API_TEST_BWRAP")
@@ -81,7 +101,7 @@ func TestDockerLegacyUpdaterMockLifecycle(t *testing.T) {
 	data := filepath.Join(dir, "data")
 	require.NoError(t, os.Mkdir(data, 0700))
 	old := filepath.Join(dir, "bundled")
-	require.NoError(t, os.WriteFile(old, dockerMockBinary("0.2.29-h", "mockold"), 0700))
+	require.NoError(t, os.WriteFile(old, dockerMockBinary(t, "0.2.29-h", "mockold"), 0700))
 	entry, err := filepath.Abs("../../../deploy/docker-entrypoint.sh")
 	require.NoError(t, err)
 	start := func(flags ...string) []string {
@@ -101,7 +121,7 @@ func TestDockerLegacyUpdaterMockLifecycle(t *testing.T) {
 	require.FileExists(t, target)
 	seedBytes, err := os.ReadFile(target)
 	require.NoError(t, err)
-	mock := &mockDockerRelease{archive: dockerMockTar(t, dockerMockBinary("0.2.29-i", "mocknew")), withChecksums: true}
+	mock := &mockDockerRelease{archive: dockerMockTar(t, dockerMockBinary(t, "0.2.29-i", "mocknew")), withChecksums: true}
 	svc := NewUpdateService(&updateServiceCacheStub{}, mock, "0.2.29-h", "release")
 	svc.containerized = true
 	svc.containerUpdateExecutable = target
@@ -136,8 +156,52 @@ func TestDockerLegacyUpdaterMockLifecycle(t *testing.T) {
 	require.NoError(t, svc.Rollback())
 	require.Equal(t, original, start())
 	require.Equal(t, []string{"0.2.29-h", "bundled"}, start("--setenv", "SUB2API_DISABLE_DOCKER_BINARY_UPDATE", "1"))
-	require.NoError(t, os.WriteFile(old, dockerMockBinary("0.2.29-j", "manualimage"), 0700))
+	require.NoError(t, os.WriteFile(old, dockerMockBinary(t, "0.2.29-j", "manualimage"), 0700))
 	manual := start()
 	require.Equal(t, "0.2.29-j", manual[0])
 	require.NotEqual(t, original[1], manual[1])
+}
+
+// Exercise the production extractor and preflight with a locally built Linux
+// release. Only a temporary copy of the current executable is ever replaced.
+func TestDockerReleaseArchiveLifecycle(t *testing.T) {
+	archive := os.Getenv("SUB2API_TEST_RELEASE_ARCHIVE")
+	if archive == "" {
+		t.Skip("set SUB2API_TEST_RELEASE_ARCHIVE to a local Linux archive")
+	}
+	payload, err := os.ReadFile(archive)
+	require.NoError(t, err)
+	mock := &mockDockerRelease{archive: payload, name: filepath.Base(archive), withChecksums: true}
+	svc := NewUpdateService(&updateServiceCacheStub{}, mock, "0.2.29-h", "release")
+	dir := t.TempDir()
+	slot := filepath.Join(dir, "sub2api")
+	self, err := os.Executable()
+	require.NoError(t, err)
+	source, err := os.Open(self)
+	require.NoError(t, err)
+	defer source.Close()
+	copyFile, err := os.OpenFile(slot, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	require.NoError(t, err)
+	_, err = io.Copy(copyFile, source)
+	require.NoError(t, copyFile.Close())
+	require.NoError(t, err)
+	original, err := os.Stat(slot)
+	require.NoError(t, err)
+	svc.containerized = true
+	svc.containerUpdateExecutable = slot
+	ctx := context.Background()
+	mock.withChecksums = false
+	require.ErrorContains(t, svc.PerformUpdate(ctx), "checksums.txt")
+	mock.withChecksums = true
+	mock.checksums = []byte("bad  " + mock.name + "\n")
+	require.ErrorContains(t, svc.PerformUpdate(ctx), "checksum mismatch")
+	mock.checksums = []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(payload), mock.name))
+	require.NoError(t, svc.PerformUpdate(ctx))
+	updated, err := os.Stat(slot)
+	require.NoError(t, err)
+	require.False(t, os.SameFile(original, updated))
+	require.NoError(t, svc.Rollback())
+	restored, err := os.Stat(slot)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(original, restored))
 }

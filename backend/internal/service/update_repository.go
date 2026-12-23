@@ -109,20 +109,3 @@ func containerUpdateExecutable() string {
 func (s *UpdateService) inPlaceAvailable() bool {
 	return !s.containerized || s.containerUpdateExecutable != ""
 }
-func (s *UpdateService) updateExecutable() (string, error) {
-	if s.containerized {
-		if s.containerUpdateExecutable == "" {
-			return "", ErrUpdateRequiresImage
-		}
-		return s.containerUpdateExecutable, nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("failed to get executable path: %w", err)
-	}
-	p, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve symlinks: %w", err)
-	}
-	return p, nil
-}

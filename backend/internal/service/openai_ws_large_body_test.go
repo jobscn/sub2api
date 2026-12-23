@@ -24,6 +24,22 @@ func TestOpenAIWSLargeBodyStrictComparison(t *testing.T) {
 	}
 }
 
+func TestOpenAIWSNormalizedBridgeTools(t *testing.T) {
+	raw := []byte(`{"input":[],"tools":123,"to\u006fls":[{"name":"last"}]}`)
+	normalized, err := prepareOpenAIWSHTTPBridgeBody(&Account{}, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, ok := openAIWSHTTPBridgeRawField(normalized, "tools")
+	clear(normalized)
+	if !ok || string(tools) != `[{"name":"last"}]` {
+		t.Fatalf("got %s", tools)
+	}
+	if _, err := prepareOpenAIWSHTTPBridgeBody(&Account{}, append(raw, '{', '}')); err == nil {
+		t.Fatal("invalid input reached normalized tools path")
+	}
+}
+
 func TestOpenAIWSLargeBodyToolField(t *testing.T) {
 	for _, fixture := range []string{
 		`{"input":[{"tools":1,"text":"} \" ["}],"tools":[{"name":"x"}]}`,
@@ -38,7 +54,8 @@ func TestOpenAIWSLargeBodyToolField(t *testing.T) {
 		if err != nil {
 			want, present = nil, false
 		}
-		got, ok := openAIWSHTTPBridgeRawField(body, "tools")
+		start, end, ok := openAIWSFieldRange(body, "tools")
+		got := bytes.Clone(body[start:end])
 		clear(body)
 		if ok != present || !bytes.Equal(got, want) {
 			t.Fatalf("%s: got %q/%v want %q/%v", fixture, got, ok, want, present)

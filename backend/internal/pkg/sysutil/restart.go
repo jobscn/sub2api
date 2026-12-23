@@ -5,48 +5,61 @@ import (
 	"log"
 	"os"
 	"runtime"
-	"time"
+	"sync"
 )
 
-// RestartService triggers a service restart by gracefully exiting.
-//
-// This relies on systemd's Restart=always configuration to automatically
-// restart the service after it exits. This is the industry-standard approach:
-//   - Simple and reliable
-//   - No sudo permissions needed
-//   - No complex process management
-//   - Leverages systemd's native restart capability
-//
-// Prerequisites:
-//   - Linux OS with systemd
-//   - Service configured with Restart=always in systemd unit file
+var (
+	reloadMu   sync.RWMutex
+	reloadHook func() error
+)
+
+// SetSupervisorReloadFunc registers a zero-downtime reload callback provided by
+// the in-process blue-green supervisor worker runtime.
+func SetSupervisorReloadFunc(fn func() error) {
+	reloadMu.Lock()
+	reloadHook = fn
+	reloadMu.Unlock()
+}
+
+// HasSupervisorReload reports whether the current process can trigger a
+// zero-downtime supervisor reload without exiting PID 1 / MainPID.
+func HasSupervisorReload() bool {
+	reloadMu.RLock()
+	ok := reloadHook != nil
+	reloadMu.RUnlock()
+	return ok
+}
+
+// CanRestartService avoids terminating a standalone process with no manager.
+// An explicit opt-in is required for unsupervised Linux service managers.
+func CanRestartService() bool {
+	return HasSupervisorReload() || (runtime.GOOS == "linux" && os.Getenv("SUB2API_EXTERNAL_RESTART") == "1")
+}
+
+// RestartService triggers a zero-downtime blue-green worker switch when running
+// under the built-in supervisor (Linux, macOS, FreeBSD, Docker, systemd), or
+// falls back to a graceful process exit on unsupervised Linux deployments.
 func RestartService() error {
-	if runtime.GOOS != "linux" {
-		log.Println("Service restart via exit only works on Linux with systemd")
+	reloadMu.RLock()
+	fn := reloadHook
+	reloadMu.RUnlock()
+
+	if fn != nil {
+		log.Println("Initiating zero-downtime blue-green worker reload via supervisor...")
+		return fn()
+	}
+
+	if !CanRestartService() {
+		log.Println("Automatic restart unavailable. Restart the service manually.")
 		return nil
 	}
-
-	log.Println("Initiating service restart by graceful exit...")
-	if os.Getenv("SUB2API_DEPLOYMENT") == "docker" {
-		log.Println("Docker will restart the container according to its restart policy")
-	} else {
-		log.Println("systemd will automatically restart the service (Restart=always)")
-	}
-
-	// Give a moment for logs to flush and response to be sent
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		os.Exit(0)
-	}()
-
-	return nil
+	return fallbackRestartService()
 }
 
 // RestartServiceAsync is a fire-and-forget version of RestartService.
-// It logs errors instead of returning them, suitable for goroutine usage.
 func RestartServiceAsync() {
 	if err := RestartService(); err != nil {
 		log.Printf("Service restart failed: %v", err)
-		log.Println("Please restart the service manually: sudo systemctl restart sub2api")
+		log.Println("Please restart the service manually (e.g. sudo systemctl restart sub2api)")
 	}
 }
