@@ -555,7 +555,11 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
+    // A pending response must not repopulate the hidden tab under new filters.
+    errReqSeq++
+    errLoading.value = false
     errRows.value = []
+    errTotal.value = 0
   }
 }
 const refreshData = () => {
@@ -650,7 +654,19 @@ const exportToExcel = async () => {
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`)
+      // Use `type: 'buffer'` with ZIP compression so SheetJS returns a Uint8Array
+      // directly in browsers without routing through an intermediate binary string array.
+      const workbookBytes = XLSX.write(wb, {
+        bookType: 'xlsx',
+        type: 'buffer',
+        compression: true
+      })
+      saveAs(
+        new Blob([workbookBytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        }),
+        `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`
+      )
       appStore.showSuccess(t('usage.exportSuccess'))
     }
   } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
@@ -831,6 +847,7 @@ const switchTab = (tab: DetailTab) => {
 }
 
 // Error tab state
+let errReqSeq = 0
 const errRows = ref<OpsErrorLog[]>([])
 const errLoading = ref(false)
 const errPage = ref(1)
@@ -843,7 +860,6 @@ const selectedErrorId = ref<number | null>(null)
 const selectedCacheMiss = ref<CacheMiss | null>(null)
 const cacheDownloading = ref(false)
 const cacheMissRows = new Map<number, CacheMiss>()
-let errGeneration = 0
 const cacheRawStatus = (status: string) => t('usage.errors.cacheMiss.' + (
   ['saved', 'archived', 'disabled', 'pending', 'busy', 'limit', 'io', 'restart', 'pressure'].includes(status) ? status : 'unavailable'))
 const refreshSelectedCacheMiss = async () => {
@@ -867,7 +883,7 @@ const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined 
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
-  const generation = ++errGeneration
+  const generation = ++errReqSeq
   const cacheOnly = filters.value.error_category === 'PROMPT_CACHE_MISS'
   errLoading.value = true
   try {
@@ -890,7 +906,7 @@ const loadAdminErrors = async () => {
     }
     if (cacheOnly) {
       const resp = await listCacheMisses(params)
-      if (generation !== errGeneration) return
+      if (generation !== errReqSeq) return
       cacheMissRows.clear()
       errRows.value = resp.items.map((row, index) => {
         const id = -(index + 1)
@@ -906,17 +922,17 @@ const loadAdminErrors = async () => {
       errTotal.value = resp.total
     } else {
       const resp = await listErrorLogs(params)
-      if (generation !== errGeneration) return
+      if (generation !== errReqSeq) return
       cacheMissRows.clear()
       errRows.value = resp.items
       errTotal.value = resp.total
     }
   } catch (error) {
-    if (generation !== errGeneration) return
+    if (generation !== errReqSeq) return
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    if (generation === errGeneration) errLoading.value = false
+    if (generation === errReqSeq) errLoading.value = false
   }
 }
 
@@ -956,7 +972,12 @@ onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => {
+  errReqSeq++
+  abortController?.abort()
+  exportAbortController?.abort()
+  document.removeEventListener('click', handleColumnClickOutside)
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)
