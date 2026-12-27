@@ -183,6 +183,7 @@ func runSetupServer(rt *graceful.Runtime) {
 }
 
 func runMainServer(rt *graceful.Runtime) {
+	configureWorkerMemoryLimit()
 	cfg, err := config.LoadForBootstrap()
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
