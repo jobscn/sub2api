@@ -251,16 +251,20 @@
           <div class="flex items-stretch gap-2">
             <span
               class="w-1 shrink-0 rounded-full"
-              :class="row.first_token_ms != null
-                ? ['bg-gradient-to-b from-40% to-60%', LATENCY_BAR_FROM_CLASSES[firstTokenSeverity(row.first_token_ms)], LATENCY_BAR_TO_CLASSES[durationSeverity(row.duration_ms ?? 0)]]
+              :class="displayFirstToken(row) != null
+                ? ['bg-gradient-to-b from-40% to-60%', LATENCY_BAR_FROM_CLASSES[firstTokenSeverity(displayFirstToken(row) ?? 0)], LATENCY_BAR_TO_CLASSES[durationSeverity(row.duration_ms ?? 0)]]
                 : LATENCY_BAR_CLASSES[durationSeverity(row.duration_ms ?? 0)]"
               aria-hidden="true"
             ></span>
             <div class="grid grid-cols-[max-content_max-content] items-baseline gap-x-2 gap-y-0.5 text-xs">
-              <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyFirstToken') }}</span>
-              <span v-if="row.first_token_ms != null" class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[firstTokenSeverity(row.first_token_ms)]">{{ formatDuration(row.first_token_ms) }}</span>
+              <span class="text-gray-400 dark:text-gray-500">{{ t(row.gateway_first_token_ms != null ? 'usage.gatewayFirstToken' : 'usage.latencyFirstToken') }}</span>
+              <span v-if="displayFirstToken(row) != null" class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[firstTokenSeverity(displayFirstToken(row) ?? 0)]">{{ formatDuration(displayFirstToken(row)) }}</span>
               <span v-else class="text-gray-400 dark:text-gray-500">-</span>
-              <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyDuration') }}</span>
+              <template v-if="(row.system_wait_ms ?? 0) > 0">
+                <span class="text-amber-700 dark:text-amber-300" :title="t('usage.gatewayTimingHint')">{{ t('usage.systemQueue') }}</span>
+                <span data-testid="system-wait" class="font-medium tabular-nums text-amber-700 dark:text-amber-300" :title="t('usage.gatewayTimingHint')">{{ formatDuration(row.system_wait_ms) }}</span>
+              </template>
+              <span class="text-gray-400 dark:text-gray-500">{{ t((row.system_wait_ms ?? 0) > 0 ? 'usage.forwardDuration' : 'usage.latencyDuration') }}</span>
               <span class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[durationSeverity(row.duration_ms ?? 0)]">{{ formatDuration(row.duration_ms) }}</span>
               <span class="text-gray-400 dark:text-gray-500" :title="t('usage.outputTpsHint')">{{ t('usage.outputTps') }}</span>
               <span data-testid="output-tps" class="font-medium tabular-nums text-gray-700 dark:text-gray-300">{{ formatUsageOutputRate(row) }}</span>
@@ -644,6 +648,11 @@ const emit = defineEmits<{
   ipGeoBatchFailed: []
 }>()
 const { t } = useI18n()
+
+// Only queued requests carry the gateway measurement. Historical rows
+// and upstream-only timing keep their existing display.
+const displayFirstToken = (row: AdminUsageLog) => row.gateway_first_token_ms ?? row.first_token_ms
+
 const appStore = useAppStore()
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling

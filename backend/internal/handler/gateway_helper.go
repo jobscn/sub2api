@@ -444,6 +444,12 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 		}
 	}
 
+	kind := service.WaitAccount
+	if slotType == "user" {
+		kind = service.WaitUser
+	}
+	finishWait := service.CurrentGatewayClock(c).Track(kind)
+	defer finishWait()
 	// Determine if ping is needed (streaming + ping format defined)
 	needPing := isStream && h.pingFormat != "" && h.pingInterval > 0
 

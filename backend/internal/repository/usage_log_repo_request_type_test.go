@@ -99,6 +99,8 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // billing_tier
 			sqlmock.AnyArg(), // billing_mode
 			sqlmock.AnyArg(), // account_stats_cost
+			sqlmock.AnyArg(), // gateway_first_token_ms
+			sqlmock.AnyArg(), // system_wait_ms
 			sqlmock.AnyArg(), // upstream_request_id
 			sqlmock.AnyArg(), // session_id
 			log.NativeCompactionV2,
@@ -196,6 +198,8 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(), // billing_tier
 			sqlmock.AnyArg(), // billing_mode
 			sqlmock.AnyArg(), // account_stats_cost
+			sqlmock.AnyArg(), // gateway_first_token_ms
+			sqlmock.AnyArg(), // system_wait_ms
 			sqlmock.AnyArg(), // upstream_request_id
 			sqlmock.AnyArg(), // session_id
 			log.NativeCompactionV2,
@@ -981,6 +985,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},
 			sql.NullString{},
 			sql.NullFloat64{},
+			sql.NullInt64{},  // gateway_first_token_ms
+			sql.NullInt64{},  // system_wait_ms
 			sql.NullString{}, // upstream_request_id
 			sql.NullString{},
 			false, // native_compaction_v2
@@ -1063,6 +1069,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // billing_tier
 			sql.NullString{},  // billing_mode
 			sql.NullFloat64{}, // account_stats_cost
+			sql.NullInt64{},   // gateway_first_token_ms
+			sql.NullInt64{},   // system_wait_ms
 			sql.NullString{},  // upstream_request_id
 			sql.NullString{},  // session_id
 			false,             // native_compaction_v2
@@ -1123,16 +1131,18 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},
 			false,
 			false,
-			sql.NullInt64{},   // channel_id
-			sql.NullString{},  // model_mapping_chain
-			sql.NullString{},  // billing_tier
-			sql.NullString{},  // billing_mode
-			sql.NullFloat64{}, // account_stats_cost
-			sql.NullString{},  // upstream_request_id
-			sql.NullString{},  // session_id
-			true,              // native_compaction_v2
-			0,                 // cache_creation_30m_tokens
-			0,                 // cache_creation_12h_tokens
+			sql.NullInt64{},                          // channel_id
+			sql.NullString{},                         // model_mapping_chain
+			sql.NullString{},                         // billing_tier
+			sql.NullString{},                         // billing_mode
+			sql.NullFloat64{},                        // account_stats_cost
+			sql.NullInt64{Int64: 18872, Valid: true}, // gateway_first_token_ms
+			sql.NullInt64{Int64: 3885, Valid: true},  // system_wait_ms
+			sql.NullString{},                         // upstream_request_id
+			sql.NullString{},                         // session_id
+			true,                                     // native_compaction_v2
+			0,                                        // cache_creation_30m_tokens
+			0,                                        // cache_creation_12h_tokens
 			now,
 		}})
 		require.NoError(t, err)
@@ -1141,6 +1151,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		require.Equal(t, service.RequestTypeStream, log.RequestType)
 		require.True(t, log.Stream)
 		require.False(t, log.OpenAIWSMode)
+		require.NotNil(t, log.GatewayFirstTokenMs)
+		require.NotNil(t, log.SystemWaitMs)
+		require.Equal(t, 18872, *log.GatewayFirstTokenMs)
+		require.Equal(t, 3885, *log.SystemWaitMs)
 		require.True(t, log.NativeCompactionV2)
 	})
 
@@ -1194,6 +1208,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // billing_tier
 			sql.NullString{},  // billing_mode
 			sql.NullFloat64{}, // account_stats_cost
+			sql.NullInt64{},   // gateway_first_token_ms
+			sql.NullInt64{},   // system_wait_ms
 			sql.NullString{},  // upstream_request_id
 			sql.NullString{},  // session_id
 			false,             // native_compaction_v2

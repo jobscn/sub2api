@@ -1109,8 +1109,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
+			gatewayTimes := service.CurrentGatewayClock(c).UsageTimes(forwardStart, res.FirstTokenMs)
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
+					GatewayTimes:       gatewayTimes,
 					Result:             res,
 					APIKey:             apiKey,
 					User:               apiKey.User,

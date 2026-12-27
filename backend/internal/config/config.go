@@ -1092,6 +1092,10 @@ type GatewayConfig struct {
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
+	// -1 selects the 2 GiB Linux default, 0 disables admission. This is a
+	// weighted concurrency budget, independent of the per-request size limit.
+	ResponsesAdmissionMiB         int64 `mapstructure:"responses_admission_mib"`
+	ResponsesAdmissionWaitSeconds int   `mapstructure:"responses_admission_wait_seconds"`
 	// RequestBodyReadTimeoutSeconds bounds each socket read during upload; 0 disables it.
 	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
 	// DownstreamWriteTimeoutSeconds bounds each HTTP write/flush, not the lifetime of a stream.
@@ -2694,6 +2698,8 @@ func setDefaults() {
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
+	viper.SetDefault("gateway.responses_admission_mib", -1)
+	viper.SetDefault("gateway.responses_admission_wait_seconds", 30)
 	viper.SetDefault("gateway.request_body_read_timeout_seconds", 120)
 	viper.SetDefault("gateway.downstream_write_timeout_seconds", 120)
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
@@ -3533,6 +3539,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	if c.Gateway.ResponsesAdmissionMiB < -1 {
+		return fmt.Errorf("gateway.responses_admission_mib must be -1, 0 or positive")
+	}
+	if wait := c.Gateway.ResponsesAdmissionWaitSeconds; wait < 0 || wait > 3600 {
+		return fmt.Errorf("gateway.responses_admission_wait_seconds must be between 0 and 3600")
 	}
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must be non-negative")

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -136,6 +137,23 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	return decoded, nil
 }
 
+// admittedBody marks requests which already own credits for their complete
+// declared size. The outer MaxBytesReader remains in the read path.
+type admittedBody struct{ io.ReadCloser }
+
+// AllowAdmittedBodyBuffer permits a single bounded allocation only after an
+// authenticated caller has reserved space and delivered a full initial chunk.
+// Never rely solely on a client-supplied Content-Length for this optimization.
+func AllowAdmittedBodyBuffer(req *http.Request) {
+	if req == nil || req.Body == nil || req.ContentLength <= 2*requestBodyReadMaxInitCap || req.ContentLength > maxDecompressedBodySize {
+		return
+	}
+	if _, ok := req.Body.(*PrereadBody); ok {
+		return
+	}
+	req.Body = &admittedBody{req.Body}
+}
+
 // Read bounded chunks as bytes arrive, then assemble the exact-size result.
 // This avoids doubling large buffers or eagerly allocating an untrusted
 // Content-Length before the corresponding bytes have arrived.
@@ -168,6 +186,18 @@ func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, init
 			var read int
 			read, err = reader.Read(chunk[n:])
 			n += read
+			if err == nil && total == 0 && n == requestBodyReadMaxInitCap && len(chunk) == n && contentLength > int64(n) && contentLength <= maxDecompressedBodySize {
+				if _, ok := reader.(*admittedBody); ok && reserveRequestBodyMemory(ctx, contentLength) == nil {
+					// Keep reading to EOF, including the original one-byte
+					// overrun probe. A short or inaccurate size is never padded
+					// or treated as permission to truncate the stream.
+					final := make([]byte, int(contentLength))
+					copy(final, chunk)
+					reserved += contentLength - int64(len(chunk))
+					releaseRequestBodyMemory(ctx, int64(len(chunk)))
+					chunk = final
+				}
+			}
 		}
 		// Report the read error before the context: on HTTP/1 a read deadline
 		// also cancels the request context, which would hide the timeout.
@@ -237,6 +267,10 @@ func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {
 }
 
 func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw []byte) (requestBodyBuffer, error) {
+	return decompressBoundedRequestBody(ctx, encoding, raw, maxDecompressedBodySize)
+}
+
+func decompressBoundedRequestBody(ctx context.Context, encoding string, raw []byte, limit int64) (requestBodyBuffer, error) {
 	var reader io.Reader
 	switch encoding {
 	case "zstd":
@@ -270,13 +304,13 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 	default:
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
-	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, maxDecompressedBodySize+1), requestBodyReadInitCap, -1)
+	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
-	if len(decoded.data) > maxDecompressedBodySize {
+	if int64(len(decoded.data)) > limit {
 		decoded.release(ctx)
-		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxDecompressedBodySize}
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 	}
 	return decoded, nil
 }
@@ -304,6 +338,14 @@ func normalizeLenientJSONRequestBody(ctx context.Context, body []byte, maxNormal
 		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxNormalizedBytes}
 	}
 
+	// Most large compact requests have no raw control bytes anywhere.
+	// In that case quoting and escaping cannot require a repair.
+	if len(body) >= 1<<20 && !containsJSONControl(body) {
+		if err := ctx.Err(); err != nil {
+			return requestBodyBuffer{}, err
+		}
+		return requestBodyBuffer{data: body}, nil
+	}
 	normalizedSize := int64(len(body))
 	inString := false
 	escaped := false
@@ -367,6 +409,26 @@ func trimUTF8BOM(body []byte) []byte {
 		return body[jsonUTF8BOMLen:]
 	}
 	return body
+}
+
+// containsJSONControl is the bulk equivalent of isJSONControlByte. Any hit
+// (even a newline outside strings) takes the original stateful path.
+func containsJSONControl(b []byte) bool {
+	const ones, high = 0x0101010101010101, 0x8080808080808080
+	hasZero := func(x uint64) bool { return (x-ones)&^x&high != 0 }
+	for len(b) >= 8 {
+		word := binary.LittleEndian.Uint64(b)
+		if hasZero(word&(0xe0*ones)) || hasZero(word^(0x7f*ones)) {
+			return true
+		}
+		b = b[8:]
+	}
+	for _, c := range b {
+		if isJSONControlByte(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func isJSONControlByte(b byte) bool {

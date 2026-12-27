@@ -284,6 +284,12 @@ gateway:
   # 实例级请求体分配预算；超出返回 503 + Retry-After，0 禁用。
   # 不配置时自动取内存上限（物理内存/cgroup 限额/GOMEMLIMIT 的最小值）的 1/4，最低 1GiB；显式配置后不再自适应。
   # request_body_memory_budget_bytes: 1073741824
+  # HTTP Responses body admission, shared by v1, root and Codex aliases.
+  # -1 enables 128 MiB on 2 GiB Linux hosts. 0 disables it. A positive value
+  # sets the weighted allowance in MiB without changing per-user concurrency.
+  # responses_admission_mib: -1
+  # Time limit for memory admission only. 0 returns busy immediately on contention.
+  # responses_admission_wait_seconds: 30
   # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
   # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.

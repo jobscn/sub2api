@@ -40,6 +40,7 @@ func (s *GatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, use
 // RecordUsageInput 记录使用量的输入参数。
 // 异步 worker 只接收计费所需快照，不能持有 ParsedRequest/RequestBodyRef 这类大请求体引用。
 type RecordUsageInput struct {
+	GatewayTimes       GatewayTimes
 	Result             *ForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -752,6 +753,7 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 // RecordUsage 记录使用量并扣费（或更新订阅用量）
 func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
 	return s.recordUsageCore(ctx, &recordUsageCoreInput{
+		GatewayTimes:       input.GatewayTimes,
 		Result:             input.Result,
 		APIKey:             input.APIKey,
 		User:               input.User,
@@ -774,6 +776,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 
 // recordUsageCoreInput 是 recordUsageCore 的公共输入字段，从两种输入结构体中提取。
 type recordUsageCoreInput struct {
+	GatewayTimes       GatewayTimes
 	Result             *ForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -1638,6 +1641,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
 	}
 
+	input.GatewayTimes.applyTo(usageLog)
 	return usageLog
 }
 

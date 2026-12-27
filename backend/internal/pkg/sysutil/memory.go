@@ -19,12 +19,22 @@ const cgroupRoot = "/sys/fs/cgroup"
 // of physical memory, the cgroup (container/systemd) limit and GOMEMLIMIT.
 // It returns 0 when none of them can be determined.
 func MemoryLimitBytes() uint64 {
+	return minPositive(SystemMemoryBytes(), goMemoryLimit(debug.SetMemoryLimit(-1)))
+}
+
+// SystemMemoryBytes reports physical/cgroup capacity independently of the
+// process-local GC target. It is intentionally sampled only at startup.
+func SystemMemoryBytes() uint64 {
 	var physical uint64
 	if vm, err := mem.VirtualMemory(); err == nil {
 		physical = vm.Total
 	}
-	goLimit := debug.SetMemoryLimit(-1)
-	return minPositive(physical, cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup"), goMemoryLimit(goLimit))
+	return minPositive(physical, cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup"))
+}
+
+// SmallLinuxHost identifies the tested 2 GiB tier after kernel reservations.
+func SmallLinuxHost(goos string, capacity uint64) bool {
+	return goos == "linux" && capacity >= 1792<<20 && capacity <= 2<<30
 }
 
 // cgroupMemoryLimit returns the tightest memory limit on this process's cgroup
@@ -33,6 +43,41 @@ func MemoryLimitBytes() uint64 {
 // checked, for both the v2 unified hierarchy and the v1 memory controller.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	var limit uint64
+	for _, file := range cgroupMemoryFiles(root, selfCgroupFile) {
+		limit = minPositive(limit, file.limit)
+	}
+	return limit
+}
+
+type memoryLimitFile struct {
+	mount, folder, name string
+	limit               uint64
+}
+
+func cgroupMemoryFiles(root, selfCgroupFile string) []memoryLimitFile {
+	var files []memoryLimitFile
+	seen := map[string]bool{}
+	scan := func(mount, cg, limitFile string) {
+		fs, err := os.OpenRoot(mount)
+		if err != nil {
+			return
+		}
+		defer fs.Close()
+		for dir := path.Clean("/" + cg); ; dir = path.Dir(dir) {
+			folder := filepath.FromSlash(strings.TrimPrefix(dir, "/"))
+			name := filepath.Join(folder, limitFile)
+			key := filepath.Join(mount, name)
+			if !seen[key] {
+				seen[key] = true
+				if limit := readCgroupLimitFile(fs, name); limit > 0 {
+					files = append(files, memoryLimitFile{mount, folder, limitFile, limit})
+				}
+			}
+			if dir == "/" {
+				break
+			}
+		}
+	}
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -42,35 +87,69 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 			}
 			switch {
 			case fields[1] == "":
-				limit = minPositive(limit, cgroupPathMemoryLimit(root, fields[2], "memory.max"))
+				scan(root, fields[2], "memory.max")
 			case slices.Contains(strings.Split(fields[1], ","), "memory"):
-				limit = minPositive(limit, cgroupPathMemoryLimit(filepath.Join(root, "memory"), fields[2], "memory.limit_in_bytes"))
+				scan(filepath.Join(root, "memory"), fields[2], "memory.limit_in_bytes")
 			}
 		}
 	}
 	// Mount roots cover an unreadable /proc/self/cgroup.
-	limit = minPositive(limit, cgroupPathMemoryLimit(root, "/", "memory.max"))
-	return minPositive(limit, cgroupPathMemoryLimit(filepath.Join(root, "memory"), "/", "memory.limit_in_bytes"))
+	scan(root, "/", "memory.max")
+	scan(filepath.Join(root, "memory"), "/", "memory.limit_in_bytes")
+	return files
 }
 
-// cgroupPathMemoryLimit walks from the cgroup up to the mount root. Levels not
-// visible in this mount (e.g. a host path inside a container) are skipped.
-// Reads go through os.Root, so a cgroup path from /proc/self/cgroup can never
-// resolve outside the mount.
-func cgroupPathMemoryLimit(mount, cgroupPath, limitFile string) uint64 {
-	mountRoot, err := os.OpenRoot(mount)
-	if err != nil {
-		return 0
+// CgroupHeadroom returns a sampler of the tightest visible cgroup. Host
+// MemAvailable may include memory the service cannot use. The Go GC target
+// is not a cgroup limit. Only open paths under the relevant cgroup mount.
+func CgroupHeadroom() func() uint64 {
+	return cgroupHeadroom(cgroupRoot, "/proc/self/cgroup")
+}
+func cgroupHeadroom(root, selfCgroupFile string) func() uint64 {
+	files := cgroupMemoryFiles(root, selfCgroupFile)
+	return func() uint64 {
+		free := uint64(math.MaxUint64)
+		for _, file := range files {
+			free = min(free, file.available())
+		}
+		return free
 	}
-	defer func() { _ = mountRoot.Close() }()
-	var limit uint64
-	for dir := path.Clean("/" + cgroupPath); ; dir = path.Dir(dir) {
-		name := filepath.Join(filepath.FromSlash(strings.TrimPrefix(dir, "/")), limitFile)
-		limit = minPositive(limit, readCgroupLimitFile(mountRoot, name))
-		if dir == "/" {
-			return limit
+}
+func (m memoryLimitFile) available() uint64 {
+	fs, err := os.OpenRoot(m.mount)
+	if err != nil {
+		return math.MaxUint64
+	}
+	defer fs.Close()
+	limit := readCgroupLimitFile(fs, filepath.Join(m.folder, m.name))
+	if limit == 0 {
+		return math.MaxUint64
+	}
+	name, field := "memory.current", "inactive_file"
+	if m.name == "memory.limit_in_bytes" {
+		name, field = "memory.usage_in_bytes", "total_inactive_file"
+	}
+	data, err := fs.ReadFile(filepath.Join(m.folder, name))
+	if err != nil {
+		return math.MaxUint64
+	}
+	used, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return math.MaxUint64
+	}
+	// Credit only inactive file cache. Dirty anonymous pages and the live
+	// workings of sibling processes still count against the shared ceiling.
+	if stat, e := fs.ReadFile(filepath.Join(m.folder, "memory.stat")); e == nil {
+		for _, line := range strings.Split(string(stat), "\n") {
+			if rest, ok := strings.CutPrefix(line, field+" "); ok {
+				if pages, e := strconv.ParseUint(strings.TrimSpace(rest), 10, 64); e == nil && pages <= used {
+					used -= pages
+				}
+				break
+			}
 		}
 	}
+	return limit - min(limit, used)
 }
 
 func readCgroupLimitFile(mountRoot *os.Root, name string) uint64 {

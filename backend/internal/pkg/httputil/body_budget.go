@@ -23,6 +23,26 @@ func NewBodyMemoryBudget(limit int64) *BodyMemoryBudget {
 	return &BodyMemoryBudget{limit: limit}
 }
 
+// SetLimit adjusts future reservations. Existing charges stay on the same
+// object, so shrinking cannot clear used bytes or return an active buffer.
+func (b *BodyMemoryBudget) SetLimit(n int64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.limit = n
+	b.mu.Unlock()
+}
+
+func (b *BodyMemoryBudget) Usage() (limit, used int64) {
+	if b == nil {
+		return 0, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit, b.used
+}
+
 type bodyMemoryReservation struct {
 	mu     sync.Mutex
 	budget *BodyMemoryBudget
@@ -37,7 +57,7 @@ type bodyMemoryReservationKey struct{}
 // Read/decode/normalize helpers release temporary allocations when no longer
 // owned. No goroutines or wait queue are created on exhaustion.
 func WithRequestBodyMemoryBudget(ctx context.Context, budget *BodyMemoryBudget) (context.Context, func()) {
-	if budget == nil || budget.limit <= 0 || ctx.Value(bodyMemoryReservationKey{}) != nil {
+	if limit, _ := budget.Usage(); limit <= 0 || ctx.Value(bodyMemoryReservationKey{}) != nil {
 		return ctx, func() {}
 	}
 	r := &bodyMemoryReservation{budget: budget}
@@ -149,7 +169,7 @@ func reserveBodyMemory(ctx context.Context, n int64) error {
 	}
 	r.budget.mu.Lock()
 	defer r.budget.mu.Unlock()
-	if n > r.budget.limit-r.budget.used {
+	if r.budget.limit > 0 && n > r.budget.limit-r.budget.used {
 		return ErrRequestBodyMemoryBudget
 	}
 	r.budget.used += n

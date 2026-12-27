@@ -423,6 +423,7 @@ func adaptOpenAIForwardResultToForwardResult(src *service.OpenAIForwardResult) *
 
 // delegatedOpenAIUsage 是池委派结果入账所需的请求级信息（handler 在请求 ctx 内算定）。
 type delegatedOpenAIUsage struct {
+	GatewayTimes       service.GatewayTimes
 	Result             *service.OpenAIForwardResult
 	APIKey             *service.APIKey
 	Account            *service.Account
@@ -471,6 +472,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 	}
 	stampOpenAIRequestedReasoningEffort(res, c)
 	input := &service.OpenAIRecordUsageInput{
+		GatewayTimes:       in.GatewayTimes,
 		Result:             res,
 		APIKey:             in.APIKey,
 		User:               in.APIKey.User,

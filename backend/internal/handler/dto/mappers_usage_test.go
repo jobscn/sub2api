@@ -398,3 +398,24 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLogFromService_WaitVisibleOnlyOnQueuedRows(t *testing.T) {
+	t.Parallel()
+	raw, first, wait := 9876, 18872, 3885
+	input := &service.UsageLog{FirstTokenMs: &raw, Model: "gpt-5", GatewayFirstTokenMs: &first, SystemWaitMs: &wait}
+	for _, mapped := range []any{UsageLogFromService(input), UsageLogFromServiceAdmin(input)} {
+		b, err := json.Marshal(mapped)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(b, &fields))
+		require.Equal(t, float64(9876), fields["first_token_ms"])
+		require.Equal(t, float64(18872), fields["gateway_first_token_ms"])
+		require.Equal(t, float64(3885), fields["system_wait_ms"])
+	}
+	for _, mapped := range []any{UsageLogFromService(&service.UsageLog{}), UsageLogFromServiceAdmin(&service.UsageLog{})} {
+		b, err := json.Marshal(mapped)
+		require.NoError(t, err)
+		require.NotContains(t, string(b), "gateway_first_token_ms")
+		require.NotContains(t, string(b), "system_wait_ms")
+	}
+}

@@ -121,3 +121,25 @@ func TestUsageLogInsertQueries_IncludeSessionID(t *testing.T) {
 	require.Contains(t, bestEffortQuery, "session_id")
 	require.Len(t, bestEffortArgs, len(prepared.args))
 }
+
+func TestPrepareUsageLogInsert_PreservesSeparateGatewayTimings(t *testing.T) {
+	request := newSessionIDUsageLog(nil)
+	first, queue := 18872, 3885
+	request.GatewayFirstTokenMs = &first
+	request.SystemWaitMs = &queue
+	prepared := prepareUsageLogInsert(request)
+	cols := strings.Split(usageLogSelectColumns, ", ")
+	require.Len(t, cols, len(prepared.args)+1)
+	for field, value := range map[string]int{"gateway_first_token_ms": first, "system_wait_ms": queue} {
+		found := false
+		for i, col := range cols {
+			if col != field {
+				continue
+			}
+			found = true
+			require.Equal(t, "integer", usageLogInsertArgTypes[i-1])
+			require.Equal(t, nullInt(&value), prepared.args[i-1])
+		}
+		require.True(t, found, field)
+	}
+}

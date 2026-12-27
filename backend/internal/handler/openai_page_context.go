@@ -33,7 +33,17 @@ func mayContainCodexAgentContext(body []byte) bool {
 // Codex injects external context as standalone outputs, without a model tool call.
 // Use the legacy user-message representation for HTTP Responses interoperability.
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
-	if !mayContainCodexAgentContext(body) || !hasUniqueJSONMembers(body) {
+	if !mayContainCodexAgentContext(body) {
+		return body, false
+	}
+	if len(body) >= 1<<20 {
+		return normalizeLargeCodexContext(body)
+	}
+	return normalizeCodexUntrustedContextLegacy(body)
+}
+
+func normalizeCodexUntrustedContextLegacy(body []byte) ([]byte, bool) {
+	if !hasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -73,15 +83,7 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 		if !ok {
 			continue
 		}
-		message := map[string]any{
-			"type": "message",
-			"role": "user",
-			"content": []map[string]string{{
-				"type": "input_text",
-				"text": text,
-			}},
-		}
-		encoded, err := json.Marshal(message)
+		encoded, err := marshalCodexContextMessage(text)
 		if err != nil {
 			return body, false
 		}
@@ -101,6 +103,14 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	return encoded, true
+}
+
+func marshalCodexContextMessage(text string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"type":    "message",
+		"role":    "user",
+		"content": []map[string]string{{"type": "input_text", "text": text}},
+	})
 }
 
 // codexUntrustedContextText renders an agent context output as user text.

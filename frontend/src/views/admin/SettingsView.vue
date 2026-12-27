@@ -163,6 +163,7 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <ResponsesBudgetSettings v-if="activeTab === 'gateway'" />
           <div class="card flex items-center justify-between gap-5 px-6 py-4">
             <div>
               <h2 id="prompt-cache-retention-title" class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -9033,6 +9034,7 @@ import {
   stepUpBlockReason,
 } from "@/composables/useStepUp";
 import ReleaseSourceSettings from "@/components/admin/settings/ReleaseSourceSettings.vue";
+import ResponsesBudgetSettings from "@/components/admin/settings/ResponsesBudgetSettings.vue";
 import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";

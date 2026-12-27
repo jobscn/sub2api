@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"slices"
@@ -64,6 +65,25 @@ func scanCanonicalJSONString(raw string, start int) (end int, plain bool, ok boo
 	}
 	plain = true
 	i := start + 1
+	// Skip only complete words of ordinary ASCII in long strings. Include
+	// HTML escapes here: this scanner has stricter rules than a JSON parser.
+	// Even one special byte hands the entire word back to the original loop.
+	if len(raw)-i >= 4096 {
+		const ones = openAIResponsesSWARByteOnes
+		for len(raw)-i >= 8 {
+			word := binary.LittleEndian.Uint64([]byte(raw[i : i+8]))
+			if word&openAIResponsesSWARHighBits != 0 ||
+				openAIResponsesJSONWordHasZeroByte(word&(0xe0*ones)) ||
+				openAIResponsesJSONWordHasZeroByte(word^('"'*ones)) ||
+				openAIResponsesJSONWordHasZeroByte(word^('\\'*ones)) ||
+				openAIResponsesJSONWordHasZeroByte(word^('<'*ones)) ||
+				openAIResponsesJSONWordHasZeroByte(word^('>'*ones)) ||
+				openAIResponsesJSONWordHasZeroByte(word^('&'*ones)) {
+				break
+			}
+			i += 8
+		}
+	}
 	for i < len(raw) {
 		c := raw[i]
 		if c == '"' {

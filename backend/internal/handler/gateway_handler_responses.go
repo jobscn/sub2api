@@ -517,6 +517,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
+		attemptStarted := time.Now()
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
@@ -572,6 +573,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
+				GatewayTimes:       service.CurrentGatewayClock(c).UsageTimes(attemptStarted, delegatedResult.FirstTokenMs),
 				Result:             delegatedResult,
 				APIKey:             apiKey,
 				Account:            account,
@@ -604,8 +606,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
+			gatewayTimes := service.CurrentGatewayClock(c).UsageTimes(attemptStarted, result.FirstTokenMs)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
+					GatewayTimes:       gatewayTimes,
 					Result:             result,
 					QuotaPlatform:      quotaPlatform,
 					APIKey:             apiKey,

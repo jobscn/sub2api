@@ -13,10 +13,10 @@ import (
 // Keep the default scoped to the tested 2 GiB Linux tier. MemTotal excludes
 // memory reserved by the kernel and may be slightly below the VM's nominal RAM.
 func workerMemoryLimit(goos string, capacity uint64, current int64, configured bool) int64 {
-	if goos != "linux" || configured || current != math.MaxInt64 {
+	if configured || current != math.MaxInt64 {
 		return 0
 	}
-	if capacity < 1792<<20 || capacity > 2<<30 {
+	if !sysutil.SmallLinuxHost(goos, capacity) {
 		return 0
 	}
 	return 640 << 20

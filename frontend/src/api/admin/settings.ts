@@ -1413,6 +1413,55 @@ export async function updateRegistrationEmailBlacklist(
   return data;
 }
 
+export interface ResponsesBudgetOptions {
+  budget_mib: number;
+  buffer_mib: number;
+}
+
+export interface ResponsesBudgetState extends ResponsesBudgetOptions {
+  retiring_reserve_mib: number;
+  queue_full: number;
+  timed_out: number;
+  default_mib: number;
+  effective_mib: number;
+  used_mib: number;
+  small_used_mib: number;
+  small_reserve_mib: number;
+  default_buffer_bytes: number;
+  buffer_limit_bytes: number;
+  buffer_used_bytes: number;
+  wait_seconds: number;
+  pending: number;
+  capacity_mib: number;
+  available_mib: number | null;
+  window_minutes: number;
+  requests: number;
+  queued: number;
+  rejected: number;
+  p95_weight_mib: number;
+  max_wait_ms: number;
+  low_mib: number | null;
+  recommended_mib: number;
+  recommendation: "capacity" | "available" | "pressure" | "queue" | "buffer" | "unknown" | "low";
+}
+
+export async function getResponsesBudget(): Promise<ResponsesBudgetState> {
+  const { data } = await apiClient.get<ResponsesBudgetState>(
+    "/admin/settings/responses-budget",
+  );
+  return data;
+}
+
+export async function updateResponsesBudget(
+  settings: ResponsesBudgetOptions,
+): Promise<ResponsesBudgetState> {
+  const { data } = await apiClient.put<ResponsesBudgetState>(
+    "/admin/settings/responses-budget",
+    settings,
+  );
+  return data;
+}
+
 export async function getPanelRateLimitSettings(): Promise<PanelRateLimitSettings> {
   const { data } = await apiClient.get<PanelRateLimitSettings>(
     "/admin/settings/panel-rate-limit",
@@ -1659,6 +1708,8 @@ export const settingsAPI = {
   updateRateLimit429CooldownSettings,
   getRegistrationEmailBlacklist,
   updateRegistrationEmailBlacklist,
+  getResponsesBudget,
+  updateResponsesBudget,
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,

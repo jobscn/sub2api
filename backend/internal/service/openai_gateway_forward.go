@@ -584,9 +584,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 
 	if account.UsesOpenAICodexProtocol() {
-		decoded, decodeErr := ensureReqBody()
-		if decodeErr != nil {
-			return nil, decodeErr
+		var decoded map[string]any
+		if reqBody == nil {
+			decoded = requestView.decodeWithPendingModel(c)
+		}
+		deferredModelPatch := decoded != nil
+		if deferredModelPatch {
+			reqBody = decoded
+		} else {
+			var decodeErr error
+			decoded, decodeErr = ensureReqBody()
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
 		}
 		// Responses OAuth 与 Chat 兼容入口保持一致：纯文本 system 可以无损提升后删除，
 		// JSON object 模式仍需在 input 中保留 JSON 指令供上游兼容校验。
@@ -673,6 +683,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			promptCacheKey = currentPromptCacheKey
 		} else if codexResult.PromptCacheKey != "" {
 			promptCacheKey = codexResult.PromptCacheKey
+		}
+		if deferredModelPatch && requestView.HasPatches() {
+			// No transform committed a re-encode. Materialize the raw edit
+			// before any subsequent patch, retaining the equivalent map.
+			if err := flushPatches(); err != nil {
+				return nil, err
+			}
+			reqBody = decoded
 		}
 	}
 
@@ -1184,6 +1202,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			proxyURL = account.Proxy.URL()
 		}
 
+		// The serialized request and its view are sufficient for retries.
+		// Release the decoded input before waiting for the response headers.
+		reqBody = nil
+		CompleteBodyPreparation(c)
 		// Send request
 		upstreamStart := time.Now()
 		// Snapshot the client-visible byte count before the attempt so the reset
@@ -1353,8 +1375,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		serviceTier := normalizeOpenAIServiceTier(requestView.ServiceTier)
-		// 上游接受后只保留计费需要的标量，避免响应处理期间继续保活完整 input/tools map。
-		reqBody = nil
 
 		// Handle normal response
 		var usage *OpenAIUsage

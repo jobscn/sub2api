@@ -1288,6 +1288,7 @@ type openAIRequestView struct {
 	HasSafetyIdentifier     bool
 	HasPromptCacheOptions   bool
 	Input                   gjson.Result
+	canDeferModelPatch      bool
 	patches                 []openAIRequestPatch
 	patchesDisabled         bool
 }
@@ -1349,6 +1350,9 @@ func newOpenAIRequestView(body []byte) openAIRequestView {
 	root.ForEach(func(key, value gjson.Result) bool {
 		switch key.Str {
 		case "model":
+			// Only a unique, literal top-level model can be folded into a
+			// later map encoding. A second spelling disables the shortcut.
+			view.canDeferModelPatch = seen&modelField == 0 && key.Raw == `"model"` && value.Type == gjson.String
 			if seen&modelField == 0 {
 				view.Model = field(value)
 				seen |= modelField
@@ -1466,7 +1470,12 @@ func newOpenAIRequestView(body []byte) openAIRequestView {
 				seen |= inputField
 			}
 		}
-		return seen != allRequestViewFields
+		if seen == allRequestViewFields {
+			// We stopped scanning early, so uniqueness is not known.
+			view.canDeferModelPatch = false
+			return false
+		}
+		return true
 	})
 	return view
 }
@@ -1474,6 +1483,26 @@ func newOpenAIRequestView(body []byte) openAIRequestView {
 // Decode 保留阶段一既有 full-map 行为；后续阶段会把调用点下沉到复杂分支。
 func (v openAIRequestView) Decode(c *gin.Context) (map[string]any, error) {
 	return getOpenAIRequestBodyMap(c, v.body)
+}
+
+// decodeWithPendingModel avoids an intermediate full-size sjson output when
+// the next step already needs a decoded map. Leave the patch pending so that
+// a no-op OAuth transform still uses the exact raw-patch output.
+func (v openAIRequestView) decodeWithPendingModel(c *gin.Context) map[string]any {
+	if len(v.body) < 1<<20 || !v.canDeferModelPatch || !v.HasPatches() || len(v.patches) != 1 {
+		return nil
+	}
+	patch := v.patches[0]
+	model, ok := patch.value.(string)
+	if !ok || patch.path != "model" || patch.delete || !utf8.ValidString(model) {
+		return nil
+	}
+	decoded, err := v.Decode(c)
+	if err != nil || decoded == nil {
+		return nil
+	}
+	decoded["model"] = model
+	return decoded
 }
 
 func (v *openAIRequestView) MarkPatchSet(path string, value any) {
@@ -3465,7 +3494,7 @@ func isEmptyBase64DataURI(raw string) bool {
 
 func getOpenAIRequestBodyMap(_ *gin.Context, body []byte) (map[string]any, error) {
 	var reqBody map[string]any
-	if err := decodeOpenAIJSONUseNumber(body, &reqBody); err != nil {
+	if err := decodeOpenAIRequestMap(body, &reqBody); err != nil {
 		return nil, fmt.Errorf("parse request: %w", err)
 	}
 	return reqBody, nil

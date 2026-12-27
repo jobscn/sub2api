@@ -31,6 +31,9 @@ func RejectRequestBodyMemoryOverload(c *gin.Context, err error) bool {
 	if !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 		return false
 	}
+	if _, ok := c.Get(bodyOverloadKey); !ok {
+		c.Set(bodyOverloadKey, overloadBuffer)
+	}
 	c.Header("Retry-After", "1")
 	groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, "Request body buffering capacity is exhausted; retry later")
 	c.Abort()
